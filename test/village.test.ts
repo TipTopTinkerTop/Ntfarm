@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -744,4 +745,32 @@ test("only invited people get in, and only the keeper is in charge", async () =>
     assert.equal((await fetch(`${base}/paper/${id}`)).status, 404);
     assert.equal((await fetch(`${base}/api/events`, { headers: as(keeperKey) })).status, 409);
   } finally { server.closeAllConnections(); server.close(); worlds.close(); }
+});
+
+test("the installed launcher saves keys, starts the island and hands over to one already running", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "village-launcher-")), home = join(dir, "home"), launcher = join(dir, "launcher.mjs"), given = join(dir, "keys.txt");
+  copyFileSync(join(ROOT, "installer", "launcher.mjs"), launcher);
+  symlinkSync(ROOT, join(dir, "app"), "dir");
+  const env = { PATH: process.env.PATH, HOME: dir, AI_VILLAGE_HOME: home, PORT: "4811" };
+  const save = (lines: string) => { writeFileSync(given, lines); assert.equal(spawnSync(process.execPath, [launcher, "--save-keys", given], { env }).status, 0); };
+  save(' "sk-one" \n\nAIza+two\n');
+  save("\nsk-$&\n\n");
+  const saved = readFileSync(join(home, ".env"), "utf8");
+  assert.match(saved, /^ANTHROPIC_API_KEY=sk-one\r?$/m, "an empty field keeps the old key");
+  assert.match(saved, /^OPENAI_API_KEY="sk-\$&"\r?$/m);
+  assert.match(saved, /^GEMINI_API_KEY="AIza\+two"\r?$/m);
+  assert.equal(existsSync(given), false, "the wizard's note with the keys is gone");
+
+  const args = ["--disable-warning=ExperimentalWarning", launcher, "--demo", "--no-browser"];
+  const first = spawn(process.execPath, args, { env });
+  let said = "";
+  await new Promise<void>((done) => first.stdout.on("data", (d) => { said += d; if (/Keep this window open/.test(said)) done(); }));
+  const { port } = JSON.parse(readFileSync(join(home, "running-demo.json"), "utf8"));
+  assert.equal((await fetch(`http://127.0.0.1:${port}/`)).status, 200);
+  const second = spawnSync(process.execPath, args, { env: { ...env, PATH: "" }, encoding: "utf8", timeout: 20_000 });
+  assert.match(second.stdout, /already running/);
+  first.kill("SIGHUP");
+  await once(first, "exit");
+  assert.equal(existsSync(join(home, "running-demo.json")), false);
+  rmSync(dir, { recursive: true, force: true });
 });

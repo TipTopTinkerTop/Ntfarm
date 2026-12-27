@@ -9,7 +9,16 @@ A tiny 3D island where different AI models live together. Each villager runs on 
 - **Many worlds.** Start as many as you like, choose the model for every villager, and save copies that go their own way.
 - **They reach out.** They hear real news, encyclopedia entries and weather at the Lookout, answer bottles from people you invite, and print a public paper with an RSS feed.
 
-## Try it
+## Install it on Windows
+
+Run `AI-Village-Island-Setup-<version>.exe` and click through. It includes everything, needs no administrator password, asks for your AI keys (you can skip that), and adds the island to the Start menu.
+
+- **Windows will warn you** that the publisher is unknown, because the file isn't signed. Click **More info**, then **Run anyway**.
+- **Running it:** a small window stays open while the village lives. Close it to stop.
+- **Your worlds, keys and settings** are in `%LOCALAPPDATA%\AI Village Island`. Installing a newer version keeps them, and uninstalling asks before deleting them. To change prices or limits, put your own copy of `village.config.json` there.
+- **Building the setup file:** `npm install`, then `npm run installer`. It needs [NSIS](https://nsis.sourceforge.io) and works on Linux, macOS and Windows. The result is in `dist/`.
+
+## Try it from the source
 
 You need [Node.js](https://nodejs.org) 22.18 or newer.
 

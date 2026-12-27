@@ -11,7 +11,8 @@
     "start": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env src/server.ts",
     "demo": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env src/server.ts --demo",
     "test": "node --disable-warning=ExperimentalWarning --test 'test/*.test.ts'",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "installer": "node installer/build.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",

@@ -275,8 +275,8 @@ function findKeeperKey(dataDir: string): string {
   return readFileSync(file, "utf8").trim();
 }
 
-function main() {
-  const demo = process.argv.includes("--demo");
+/** Starts the village with the settings in the environment. The Windows launcher calls this too. */
+export function main(demo = process.argv.includes("--demo")) {
   const { config, island } = loadConfig(ROOT, demo);
   const dataDir = resolve(process.env.DATA_DIR || join(ROOT, "data"));
   const worlds = new Worlds(demo ? join(dataDir, "demo") : dataDir, config, island, new Outside(config.outside));
@@ -300,5 +300,7 @@ function main() {
   };
   process.on("SIGINT", quit);
   process.on("SIGTERM", quit);
+  process.on("SIGHUP", quit); // the window was closed
+  return server;
 }
 if (import.meta.main ?? process.argv[1] === import.meta.filename) main();
