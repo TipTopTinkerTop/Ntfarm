@@ -5,6 +5,8 @@ import { join } from "node:path";
 import type { BlockRules } from "./blocks.ts";
 import type { DangerRules } from "./danger.ts";
 import type { FamilyRules } from "./family.ts";
+import type { Gear } from "./gear.ts";
+import type { LandRules } from "../public/land.js";
 
 /** What villagers can build from now on: ready-made buildings, their own designs in blocks, or both. */
 export type Building = "buildings" | "blocks" | "both";
@@ -61,16 +63,32 @@ export interface Config {
   /** Whether villagers can attack each other. Only matters where there is danger. */
   fighting: boolean;
 }
-export interface Place { id: string; name: string; x: number; z: number; about: string; resource?: string; has?: string[] }
-export interface Recipe { shape: string; needs: Record<string, number>; about: string; restBonus?: number; regrow?: Record<string, number>; /** How many people it keeps safe at night. */ shelters?: number; light?: boolean; warm?: boolean }
+export interface Place { id: string; name: string; x: number; z: number; about: string; resource?: string; has?: string[]; tree?: string }
+/** A ready-made building. Its blocks appear one by one as the materials come in. */
+export interface Recipe { needs: Record<string, number>; about: string; design: string[]; /** Floats on the water. */ afloat?: boolean; regrow?: Record<string, number>; /** Things made here cost no energy. */ free?: "craft" }
+export interface Landmark { name: string; x: number; z: number; afloat?: boolean; design: string[] }
 export interface Island {
   hours: { from: number; to: number };
+  land: LandRules;
   places: Place[];
-  resources: Record<string, { food?: number; max: number; regrow: number }>;
+  landmarks: Landmark[];
+  /** Fish are counted across the island. Everything else stands or lies in the land itself. */
+  resources: Record<string, { food?: number; max?: number; regrow?: number; /** Needed to gather it. */ tool?: string }>;
+  plants: Record<string, { gives?: number; daysBack: number }>;
   gatherAmount: number;
   hungerPerTurn: number;
   carryLimit: number;
+  /** How far, in steps, someone walks for what they want to do. Only "go" takes them further. */
+  reach: number;
+  /** How far voices carry, in blocks. Also what counts as nearby. */
+  hearing: number;
+  /** How many blocks can be placed for each point of energy, besides what any work costs. */
+  blocksPerEnergy: number;
+  rest: { open: number; warm: number; bed: number; /** Energy each morning for those who had no bed. */ morning: number };
+  /** Things cooked at a stove or fire. */
+  meals: Record<string, { from: string; food: number }>;
   buildings: Record<string, Recipe>;
+  gear: Record<string, Gear>;
   blocks: BlockRules;
   danger: DangerRules;
   family: FamilyRules;

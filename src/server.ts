@@ -2,7 +2,10 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { extname, join, resolve } from "node:path";
+import { gzipSync } from "node:zlib";
+import { generate } from "../public/land.js";
 import { explain } from "./blocks.ts";
+import { residents, roofOf, roomAt } from "./builds.ts";
 import { loadConfig, villagerId, type Config, type Island } from "./config.ts";
 import { feedPage, feedXml } from "./feed.ts";
 import { Outside } from "./outside.ts";
@@ -13,7 +16,7 @@ const ROOT = resolve(import.meta.dirname, "..");
 const MIME: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".woff2": "font/woff2" };
 const lib = (p: string) => join(ROOT, "node_modules", p);
 const FILES: Record<string, string> = {
-  ...Object.fromEntries(["app.js", "ui.js", "worlds.js", "blocks.js", "scene.js", "terrain.js", "style.css", "icon.svg"].map((f) => [`/${f}`, join(ROOT, "public", f)])),
+  ...Object.fromEntries(["app.js", "ui.js", "worlds.js", "land.js", "blocks.js", "ground.js", "people.js", "playback.js", "scene.js", "style.css", "icon.svg"].map((f) => [`/${f}`, join(ROOT, "public", f)])),
   "/lib/three.module.js": lib("three/build/three.module.js"),
   "/lib/three.core.js": lib("three/build/three.core.js"),
   "/lib/OrbitControls.js": lib("three/examples/jsm/controls/OrbitControls.js"),
@@ -34,6 +37,7 @@ const digest = (s: string) => createHash("sha256").update(s).digest();
 export function createVillageServer(opts: { worlds: Worlds; config: Config; island: Island; keeperKey: string; publicUrl: string; demo: boolean }) {
   const { worlds, config, island, keeperKey, publicUrl, demo } = opts;
   const streams = new Map<ServerResponse, Stream>();
+  let ground: Buffer | undefined;
   worlds.watchers = (id) => [...streams.values()].filter((s) => s.world === id).length;
 
   const visitorId = (key: string) => digest(key).toString("hex").slice(0, 16);
@@ -56,11 +60,11 @@ export function createVillageServer(opts: { worlds: Worlds; config: Config; isla
     return {
       type: "state", worldName: who.kind === "keeper" ? meta.name : meta.island, paper: `/paper/${id}`, demo, role: who.kind, status: sim.status, pace: sim.pace, thinking: sim.thinking,
       day: state.day, round: state.round, roundsPerDay: sim.village.rounds, hour, danger: sim.village.config.danger, creatures: state.creatures, graves: state.graves, piles: state.piles,
-      villagers: state.villagers.map(({ recent: _r, links: _l, ...v }) => v),
+      villagers: state.villagers.map(({ recent: _r, links: _l, ...v }, i) => ({ ...v, inside: roomAt(sim.village, state.villagers[i]!)?.build.id ?? null })),
       away: state.away.map((v) => ({ id: v.id, name: v.name, color: v.color })),
       waiting: sim.waiting.map((w) => (who.kind === "keeper" ? w : { ...w, reason: "" })),
-      buildings: state.buildings, customs: state.customs, stock: state.stock, bottlesAfloat: store.countAfloat(),
-      yards: Object.entries(state.yards).map(([place, y]) => ({ place, version: y.version, signals: y.signals })),
+      customs: state.customs, bottlesAfloat: store.countAfloat(),
+      land: state.land.version, builds: state.builds.filter((b) => Object.keys(b.signals).length).map((b) => ({ id: b.id, signals: b.signals })),
       ...(who.kind === "keeper" ? { usage: worlds.ledger.today(), budget: config.budget, problems: Object.fromEntries(sim.problems) } : {}),
     };
   };
@@ -139,7 +143,7 @@ export function createVillageServer(opts: { worlds: Worlds; config: Config; isla
       if (route === "GET /api/session") return json(res, 200, { role: who.kind, demo, world: who.kind === "visitor" ? who.world : worlds.open?.id ?? null });
       if (who.kind !== "keeper") throw new HttpError(403, "Only the keeper can do that.");
       if (route === "GET /api/models") return json(res, 200, { providers: await worlds.models(), lineup: config.villagers.map(({ name, color, provider, model }) => ({ name, color, provider, model })), rules: { building: config.building, danger: config.danger, fighting: config.fighting } });
-      if (route === "GET /api/worlds") return json(res, 200, worlds.list().map((w) => worlds.summary(w)).sort((a, b) => b.played - a.played));
+      if (route === "GET /api/worlds") return json(res, 200, [...worlds.list().map((w) => worlds.summary(w)), ...worlds.oldWorlds()].sort((a, b) => b.played - a.played));
       if (method !== "POST") throw new HttpError(404, "Nothing here.");
       const b = await body(req);
       const id = String(b.id ?? "");
@@ -168,9 +172,21 @@ export function createVillageServer(opts: { worlds: Worlds; config: Config; isla
     const { store, sim } = world;
     const tell = (event: unknown) => { for (const [stream, s] of streams) if (s.world === world.id) send(stream, { type: "event", event }); };
 
-    if (route === "GET /api/island") return json(res, 200, { ...island, yards: sim.village.hasBlocks });
-    if (route === "GET /api/yards") {
-      return json(res, 200, Object.entries(sim.village.state.yards).map(([place, y]) => ({ place, version: y.version, blocks: y.blocks, works: y.works, store: y.store, report: explain(y, island.blocks, 40) })));
+    if (route === "GET /api/island") return json(res, 200, { ...island, designs: sim.village.hasBlocks });
+    if (route === "GET /api/ground") {
+      // The island as it was in the beginning, one byte for each block.
+      res.writeHead(200, { "content-type": "application/octet-stream", "content-encoding": "gzip", "cache-control": "no-store" }).end((ground ??= gzipSync(generate(island).cells)));
+      return;
+    }
+    if (route === "GET /api/land") {
+      const { S, H, sea, plants } = generate(island), { land, builds } = sim.village.state;
+      return json(res, 200, { S, H, sea, plants, changes: land, builds: builds.map((b) => ({ ...b, roof: roofOf(sim.village, b) })) });
+    }
+    if (route === "GET /api/builds") {
+      return json(res, 200, sim.village.state.builds.filter((b) => !b.landmark).map((b) => ({
+        id: b.id, name: b.name, type: b.type ?? null, by: b.by, builders: b.builders, day: b.day, where: sim.village.whereIs(b), count: Object.keys(b.blocks).length, missing: b.missing, store: b.store,
+        homeOf: residents(sim.village, b).map((v) => v.id), signs: Object.values(b.blocks).flatMap((x) => (x.s ? [x.s] : [])), report: explain(b, island.blocks, 40),
+      })));
     }
     if (route === "GET /api/stream") {
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" });

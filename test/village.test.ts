@@ -7,7 +7,9 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
+import { ID, Land, generate } from "../public/land.js";
 import * as blocks from "../src/blocks.ts";
+import { findSite, rooms, roomAt } from "../src/builds.ts";
 import { loadConfig, validateConfig, type VillagerConfig } from "../src/config.ts";
 import { Ledger, Store } from "../src/db.ts";
 import { parseMove, parseReflection, turnPrompt, turnSchema } from "../src/mind.ts";
@@ -20,7 +22,7 @@ import { scripted } from "../src/providers/scripted.ts";
 import { Declined } from "../src/providers/types.ts";
 import { createVillageServer } from "../src/server.ts";
 import { Simulation } from "../src/sim.ts";
-import type { Move, Village } from "../src/world.ts";
+import type { Act, Move, Village, Villager } from "../src/world.ts";
 import { Refused, Worlds } from "../src/worlds.ts";
 
 const ROOT = resolve(import.meta.dirname, "..");
@@ -39,6 +41,26 @@ function setup(think?: (c: VillagerConfig, v: Village) => any) {
   return { config, island, store, ledger, sim, village: sim.village };
 }
 const move = (m: Partial<Move>): Move => ({ thought: "", say: "", action: "wait", target: "", text: "", ...m });
+
+/** Puts someone down at a place, or right beside a spot. */
+function put(village: Village, v: Villager, at: string | { x: number; z: number }) {
+  const p = typeof at === "string" ? village.place(at) : at;
+  v.x = v.z = -1;
+  [v.x, v.y, v.z] = village.freeSpot(p);
+  v.place = village.nearest(v).id;
+  v.bed = undefined;
+}
+/** Has someone put up a whole ready-made building where they stand. */
+async function raise(village: Village, v: Villager, type: string, name: string) {
+  const had = v.inventory;
+  v.inventory = { ...village.island.buildings[type]!.needs };
+  v.energy = 100;
+  await village.act(v, move({ action: "build", target: type, text: name }));
+  v.inventory = had;
+  const b = village.state.builds.find((x) => x.name === name)!;
+  assert.ok(b && village.done(b), v.recent.at(-1)!.text);
+  return b;
+}
 
 const temporary: string[] = [];
 process.on("exit", () => temporary.forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -134,6 +156,26 @@ test("the village from the first version becomes the first world", () => {
   twice.close();
 });
 
+test("worlds from the old island are kept, but can only be removed", async () => {
+  const { dir, config, worlds } = worldsIn();
+  const w = worlds.create("Before", config.villagers), state = JSON.parse(JSON.stringify(w.sim.village.state));
+  worlds.switchTo(w.id);
+  worlds.close();
+  delete state.land;
+  const store = new Store(join(dir, "worlds", `${w.id}.db`));
+  store.set("world", { ...state, day: 12, stock: { fish: 3 } });
+  store.close();
+  const again = worldsIn(dir).worlds;
+  assert.deepEqual([again.open, again.list().length], [null, 0]);
+  assert.deepEqual(again.oldWorlds().map((o) => [o.name, o.day, o.old]), [["Before", 12, true]]);
+  assert.throws(() => again.switchTo(w.id), /old island/);
+  await assert.rejects(again.copy(w.id, "Copy", {}), /old island/);
+  assert.equal(readdirSync(join(dir, "worlds")).length > 0, true);
+  await again.remove(w.id);
+  assert.deepEqual([again.oldWorlds(), readdirSync(join(dir, "worlds")).filter((f) => f.startsWith(w.id))], [[], []]);
+  again.close();
+});
+
 test("the daily budget is shared by all worlds", () => {
   const { config, worlds } = worldsIn();
   const a = worlds.switchTo(worlds.create("First", config.villagers).id);
@@ -155,8 +197,11 @@ test("a village lives through many days without breaking its own rules", async (
     assert.ok(Object.values(v.inventory).every((x) => x > 0));
     assert.equal(store.snapshots(v.id).length, 12);
   }
-  assert.ok(Object.values(village.state.stock).every((x) => x >= 0));
-  assert.ok(village.state.buildings.some((b) => b.done));
+  assert.ok(village.state.fish >= 0 && village.state.fish <= island.resources.fish!.max!);
+  assert.ok(village.state.builds.some((b) => b.type && village.done(b)));
+  assert.ok(village.state.villagers.some((v) => v.home !== undefined));
+  assert.ok(Object.keys(village.state.land.gone).length > 0, "trees have been felled");
+  for (const v of village.state.villagers) assert.ok(village.land.stand(v.x, v.y, v.z), `${v.name} has ground under their feet`);
   assert.ok(store.bottles()[0]!.reply);
   assert.equal(sim.problems.size, 0);
 });
@@ -177,7 +222,7 @@ test("the village survives a restart, and villagers can leave and return", () =>
 test("speech stays in place, letters travel, building takes materials from several people", async () => {
   const { village, island } = setup();
   const [wren, moss, juno] = ["wren", "moss", "juno"].map((id) => village.villager(id)) as [any, any, any];
-  juno.place = "harbour";
+  put(village, juno, "harbour");
   await village.act(wren, move({ say: "Morning!" }));
   assert.match(moss.recent.at(-1).text, /Morning!/);
   assert.equal(juno.recent.length, 0);
@@ -185,13 +230,17 @@ test("speech stays in place, letters travel, building takes materials from sever
   assert.match(juno.recent.at(-1).text, /private letter from Wren/);
   assert.doesNotMatch(moss.recent.at(-1).text, /Come back soon/);
 
-  wren.inventory = { wood: 4 };
-  moss.inventory = { clay: 3 };
+  wren.inventory = { wood: 8 };
+  moss.inventory = { clay: 3, stone: 3 };
   await village.act(wren, move({ action: "build", target: "hut", text: "Nest" }));
-  assert.deepEqual(village.state.buildings[0]!.missing, { clay: 2 });
+  const nest = village.state.builds.find((x) => x.name === "Nest")!, half = Object.keys(nest.blocks).length;
+  assert.deepEqual(nest.missing, { stone: 3, clay: 2 });
+  assert.equal(rooms(village, nest).length, 0, "a hut without a roof is no shelter");
   await village.act(moss, move({ action: "build", target: "Nest" }));
-  assert.equal(village.state.buildings[0]!.done, true);
-  assert.deepEqual(village.state.buildings[0]!.builders, ["wren", "moss"]);
+  assert.ok(half > 0 && Object.keys(nest.blocks).length > half, "the blocks go up in step with the materials");
+  assert.equal(village.done(nest), true);
+  assert.equal(rooms(village, nest)[0]!.beds.length, 3);
+  assert.deepEqual(nest.builders, ["wren", "moss"]);
   assert.deepEqual(moss.inventory, { clay: 1 });
   assert.equal(island.buildings.hut!.needs.clay, 2);
 });
@@ -200,19 +249,126 @@ test("a starving villager can still gather food, but nothing else", () => {
   const { village } = setup();
   const v = village.villager("wren");
   v.fullness = 0;
-  const canGather = (place: string) => { v.place = place; return village.options(v).some((o) => o.action === "gather"); };
-  assert.equal(canGather("harbour"), true);
-  assert.equal(canGather("quarry"), false);
+  const canGather = (place: string) => { put(village, v, place); return village.options(v).find((o) => o.action === "gather")?.targets ?? []; };
+  assert.ok(canGather("harbour").includes("fish"));
+  assert.ok(!canGather("quarry").includes("stone"));
+  v.fullness = 50;
+  assert.ok(canGather("quarry").includes("stone"));
+});
+
+test("felled trees leave a gap and digging leaves a hole, until nature takes them back", async () => {
+  const { village, island } = setup();
+  const v = village.villager("wren"), { land, state } = village;
+  for (const [res, place] of [["wood", "grove"], ["stone", "quarry"], ["clay", "beach"], ["fruit", "orchard"], ["fish", "harbour"]] as const) {
+    put(village, v, place);
+    Object.assign(v, { energy: 100, inventory: {} });
+    const before = land.cells.slice(), version = state.land.version;
+    await village.act(v, move({ action: "gather", target: res }));
+    assert.ok(v.inventory[res]! > 0, `${res}: ${v.recent.at(-1)!.text}`);
+    const changed = land.cells.reduce((n, c, i) => n + Number(c !== before[i]), 0);
+    assert.equal(changed > 0, res !== "fish", `${res} comes out of the land`);
+    assert.equal(state.land.version > version, res !== "fish");
+    if (["stone", "clay"].includes(res)) assert.equal(changed, v.inventory[res], `every ${res} is one block`);
+  }
+  const [tree] = Object.keys(state.land.gone), f = land.plants[Number(tree)]!, trunk = () => land.get(f.x, f.y + 1, f.z);
+  assert.equal(trunk(), ID.AIR);
+  for (let i = 0; i < island.plants.tree!.daysBack; i++) village.startDay();
+  assert.notEqual(trunk(), ID.AIR, "the tree has grown back");
+  assert.deepEqual(state.land.picked, {});
+  put(village, v, "caves");
+  assert.ok(!village.options(v).find((o) => o.action === "gather")?.targets.includes("iron"), "iron needs a pick");
+  v.inventory = { pick: 1 };
+  assert.ok(village.options(v).find((o) => o.action === "gather")!.targets.includes("iron"));
+  await village.act(v, move({ action: "gather", target: "iron" }));
+  assert.ok(v.inventory.iron! > 0);
+});
+
+test("the island is the same everywhere, every place can be walked to, and nobody is ever walled in", () => {
+  const { village, island } = setup(), again = generate(structuredClone(island)), { land } = village;
+  assert.equal(Buffer.compare(Buffer.from(generate(island).cells), Buffer.from(again.cells)), 0);
+  const from = village.freeSpot(island.places[0]!);
+  for (const p of island.places) assert.ok(land.route(from, (x, _y, z) => Math.hypot(x - p.x, z - p.z) <= 4, p), p.name);
+  // Someone at the bottom of a pit three blocks deep can still climb out.
+  const [x, y, z] = village.freeSpot({ x: 70, z: 150 });
+  for (let k = 1; k <= 3; k++) land.apply(["dig", `${x},${y - k},${z}`, 1]);
+  assert.ok(land.stand(x, y - 3, z) && land.route([x, y - 3, z], (a, _b, c) => Math.abs(a - x) + Math.abs(c - z) > 4));
+});
+
+test("a watcher who follows along sees exactly the same island as the village", async () => {
+  const { sim, village, island } = setup();
+  const s = village.state, start = structuredClone(s.land), mirror = new Land(island, start), sites = new Map<number, any>(), at = new Map<string, number[]>();
+  for (const b of s.builds) { const c = structuredClone(b); sites.set(b.id, c); mirror.addSite(c); }
+  let version = start.version;
+  sim.onMessage = (m) => {
+    if (m.type !== "acts") return;
+    assert.equal(m.from, version, "nothing is left out");
+    version = m.to;
+    for (const [what, who, on, x, y] of m.acts as Act[] as any[]) {
+      if (["gone", "pick", "back", "ripe", "dig", "fill"].includes(what)) mirror.apply([what, on, x] as any);
+      else if (what === "site") { const old = sites.get(on.id); const next = old ? Object.assign(old, on) : { h: 12, ...on, blocks: {} }; sites.set(on.id, next); mirror.addSite(next); }
+      else if (what === "unsite") { mirror.removeSite(sites.get(on)); sites.delete(on); }
+      else if (what === "place") { const b = sites.get(on); Object.assign(b.blocks, structuredClone(x)); for (const k of y) delete b.blocks[k]; }
+      else if (what === "walk") {
+        const start = at.get(who);
+        if (start) assert.deepEqual(on.slice(0, 3), start, `${who} walks on from where they were`);
+        for (let i = 3; i < on.length; i += 3) assert.ok(Math.abs(on[i] - on[i - 3]) + Math.abs(on[i + 2] - on[i - 1]) <= 1 || i + 3 === on.length, "one step at a time");
+        at.set(who, on.slice(-3));
+      }
+    }
+  };
+  for (let i = 0; i < 6 * 11 * 6; i++) await sim.step();
+  assert.equal(version, s.land.version);
+  assert.deepEqual([...sites.values()].map((b) => [b.id, Object.keys(b.blocks).sort()]), s.builds.map((b) => [b.id, Object.keys(b.blocks).sort()]));
+  for (const v of s.villagers) if (at.has(v.id)) assert.deepEqual(at.get(v.id), [v.x, v.y, v.z]);
+  // The village also marks where walls stand; the land around them has to match.
+  let differ = 0;
+  for (let i = 0; i < mirror.cells.length; i++) if (village.land.cells[i] !== mirror.cells[i] && ![ID.BUILT, ID.DOOR, ID.CROP, ID.RIPE].includes(village.land.cells[i]!)) differ++;
+  assert.equal(differ, 0);
+  // And a restart puts the very same island back together.
+  const copy = new Simulation(sim.config, island, new Store(":memory:"), quietOutside(), new Ledger(":memory:"));
+  const store = new Store(":memory:");
+  store.set("world", s);
+  const back = new Simulation(sim.config, island, store, quietOutside(), new Ledger(":memory:")).village;
+  assert.notEqual(Buffer.compare(Buffer.from(copy.village.land.cells), Buffer.from(back.land.cells)), 0);
+  assert.equal(Buffer.compare(Buffer.from(village.land.cells), Buffer.from(back.land.cells)), 0);
+});
+
+test("a home gives full nights, a stove better meals, and families move in together", async () => {
+  const { village, island } = setup();
+  const [a, b] = village.state.villagers as [any, any], nest = await raise(village, a, "hut", "Nest");
+  await village.act(a, move({ action: "claim_home", target: "Nest" }));
+  assert.equal(a.home, nest.id);
+  assert.equal(roomAt(village, a)?.build, nest, "they walked in through the door");
+  a.inventory = { fish: 2 };
+  a.fullness = 10;
+  await village.act(a, move({ action: "cook", target: "fillet" }));
+  assert.deepEqual(a.inventory, { fillet: 2 });
+  const hungry = a.fullness;
+  await village.act(a, move({ action: "eat", target: "fillet" }));
+  assert.equal(a.fullness, hungry + island.meals.fillet!.food - island.hungerPerTurn);
+  a.energy = 10;
+  await village.act(a, move({ action: "rest" }));
+  assert.ok(a.bed && a.energy > 60, "slept in a bed");
+  put(village, b, "harbour");
+  a.energy = b.energy = 10;
+  village.startDay();
+  assert.deepEqual([a.energy, b.energy], [100, island.rest.morning]);
+  await village.act(b, move({ action: "go", target: "Nest" }));
+  assert.equal(roomAt(village, b)?.build, nest, "visitors can come in too");
+  for (const o of village.state.villagers.slice(1, 4)) { put(village, o, nest); await village.act(o, move({ action: "claim_home", target: "Nest" })); }
+  assert.equal(village.state.villagers.filter((v) => v.home === nest.id).length, 3, "no more than there are beds");
+  const site = findSite(village, a, 7, 7)!;
+  assert.ok(site && Math.max(nest.x - site[0] - 6, site[0] - nest.x - 6, nest.z - site[2] - 6, site[2] - nest.z - 6) > 0, "new buildings leave the old ones alone");
 });
 
 test("giving cannot create or destroy goods", async () => {
   const { village } = setup();
   const wren = village.villager("wren"), moss = village.villager("moss");
   wren.inventory = { fish: 5 };
-  moss.inventory = { stone: 10 };
+  moss.inventory = { stone: 18 };
   await village.act(wren, move({ action: "give", target: "Moss", text: "99 fish" }));
   assert.deepEqual(wren.inventory, { fish: 3 });
-  assert.deepEqual(moss.inventory, { stone: 10, fish: 2 });
+  assert.deepEqual(moss.inventory, { stone: 18, fish: 2 });
   await village.act(wren, move({ action: "give", target: "Moss", text: "gold" }));
   assert.match(wren.recent.at(-1)!.text, /did not have/);
 });
@@ -316,45 +472,51 @@ test("explanations say why something has no power", () => {
 test("machines feed the village without creating goods, and bells reach everyone once", async () => {
   const { village, store } = setup();
   const [a, b] = village.state.villagers as [any, any];
-  a.place = "harbour"; a.inventory = { stone: 6, wood: 3 };
+  put(village, a, "harbour"); a.inventory = { stone: 6, wood: 3 };
   await village.act(a, move({ action: "place_blocks", target: "Fish machine", text: 'generator 0,0,0; harvester 1,0,0; chest 2,0,0; bell 0,1,0 "Fish!"; heater 0,0,1' }));
-  const yard = village.yard("harbour")!;
+  const yard = village.state.builds.find((x) => x.name === "Fish machine")!;
   assert.match(a.recent.map((r: any) => r.text).join(), /Not enough material for 1 heater/);
-  assert.equal(yard.works[0]!.name, "Fish machine");
-  const before = village.state.stock.fish!;
-  for (let i = 0; i < 30; i++) village.endRound();
-  assert.equal(yard.store.fish, Math.min(before, RULES.chestHolds));
-  assert.equal(yard.store.fish! + village.state.stock.fish!, before);
+  const fishThere = () => (yard.store.fish ?? 0) + village.state.fish, before = fishThere();
+  for (let i = 0; i < 12; i++) village.endRound();
+  const taken = Object.values(yard.store).reduce((x, y) => x + y, 0);
+  assert.ok(taken > 0 && taken <= RULES.chestHolds);
+  assert.equal(fishThere(), before);
   await village.act(b, move({}));
-  assert.equal(b.recent.filter((r: any) => /bell at the Harbour rang: "Fish!"/.test(r.text)).length, 1);
+  assert.equal(b.recent.filter((r: any) => /bell of "Fish machine" rang: "Fish!"/.test(r.text)).length, 1);
 
-  b.place = "harbour";
+  put(village, b, yard);
+  yard.store = { fish: 9 };
   await village.act(b, move({ action: "take_from_chest", target: "fish", text: "5 fish" }));
   assert.equal(b.inventory.fish, 5);
   await village.act(b, move({ action: "put_in_chest", target: "fish", text: "2" }));
-  assert.deepEqual([b.inventory.fish, yard.store.fish], [3, before - 3]);
-  await village.act(b, move({ action: "place_blocks", text: "remove 0,0,0 11,9,11" }));
+  assert.deepEqual([b.inventory.fish, yard.store.fish], [3, 6]);
+  assert.match(turnPrompt(village, b, []), /"Fish machine": made by Wren; chest holds 6 fish[^]*Its blocks: [^]*chest 2,0,0/);
+  await village.act(b, move({ action: "place_blocks", target: "Fish machine", text: "remove 0,0,0 11,9,11" }));
   assert.deepEqual(Object.values(yard.blocks).map((x) => x.k), ["chest"]);
   assert.match(b.recent.at(-1).text, /still holds things/);
   assert.match(store.events(20).find((e) => e.kind === "blocks" && e.actor === b.id)!.text, /removed 1 generator/);
-  assert.match(turnPrompt(village, b, []), /In the yard here: chest 2,0,0[^]*chests here hold: \d+ fish/);
+  yard.store = {};
+  await village.act(b, move({ action: "place_blocks", target: "Fish machine", text: "remove 0,0,0 11,9,11" }));
+  assert.equal(village.state.builds.includes(yard), false, "nothing left, so the ground is free again");
 });
 
 test("everything the island offers has a use, and nothing needs what it does not offer", () => {
   const { island } = loadConfig(ROOT, true);
   const offered = Object.keys(island.resources), gathered = island.places.map((p) => p.resource);
-  const recipes = { buildings: Object.values(island.buildings), blocks: Object.values(island.blocks.kinds) };
+  const { gear, meals } = island, recipes = { buildings: Object.values(island.buildings), blocks: Object.values(island.blocks.kinds), gear: Object.values(gear) }, night = Object.keys(island.danger.materials);
   for (const r of offered) {
     assert.ok(gathered.includes(r), `${r} can be gathered somewhere`);
-    for (const [way, list] of Object.entries(recipes)) assert.ok(island.resources[r]!.food || list.some((x) => x.needs[r]), `${r} is eaten or used for ${way}`);
+    assert.ok(island.resources[r]!.food || Object.values(recipes).filter((list) => list.some((x) => x.needs[r])).length >= 2, `${r} is eaten or used in more than one way`);
   }
-  for (const x of Object.values(recipes).flat()) for (const m of Object.keys(x.needs)) assert.ok(offered.includes(m), `${m} exists`);
+  for (const x of Object.values(recipes).flat()) for (const m of Object.keys(x.needs)) assert.ok(offered.includes(m) || night.includes(m), `${m} exists`);
+  for (const [k, x] of Object.entries(meals)) assert.ok((offered.includes(x.from) || night.includes(x.from)) && x.food > (island.resources[x.from]?.food ?? island.danger.materials[x.from]?.food ?? 0), `${k} is better than ${x.from}`);
+  for (const [k, x] of Object.entries(island.resources)) assert.ok(!x.tool || gear[x.tool]?.slot === "tool", `${k} needs a tool that exists`);
   // Night: what creatures leave is eaten or crafted with, and gear needs only what can be had.
-  const { materials, gear, creatures } = island.danger, dropped = new Set(Object.values(creatures).flatMap((c) => Object.keys(c.drops)));
+  const { materials, creatures } = island.danger, dropped = new Set(Object.values(creatures).flatMap((c) => Object.keys(c.drops)));
   assert.deepEqual([...dropped].sort(), Object.keys(materials).sort());
   for (const [m, x] of Object.entries(materials)) assert.ok(x.food || Object.values(gear).some((g) => g.needs[m]), `${m} has a use`);
   for (const [k, g] of Object.entries(gear)) {
-    assert.ok(g.damage || g.guard || g.warm || g.heals, `${k} does something`);
+    assert.ok(g.damage || g.guard || g.warm || g.heals || (g.more && offered.includes(g.helps!)), `${k} does something`);
     for (const m of Object.keys(g.needs)) assert.ok(offered.includes(m) || dropped.has(m), `${m} for ${k} exists`);
   }
 });
@@ -364,8 +526,9 @@ test("a design written where the name belongs is still built", async () => {
   const a = village.state.villagers[0]!;
   a.inventory = { wood: 1 };
   await village.act(a, move({ action: "place_blocks", target: "wood 0,0,0 2,0,0", text: "a floor" }));
-  assert.equal(Object.keys(village.yard("square")!.blocks).length, 3);
-  assert.equal(village.yard("square")!.works[0]!.name, "Wren's work");
+  const made = village.state.builds.at(-1)!;
+  assert.equal(Object.keys(made.blocks).length, 3);
+  assert.equal(made.name, "Wren's work");
 });
 
 /** A village with dangerous nights, already at nightfall of the given day, where chance always takes the middle. */
@@ -381,12 +544,16 @@ function nightOf(day: number, fighting = false, think?: any) {
   sim.village.state.round = made.config.pace.roundsPerDay;
   return { sim, store, born, village: sim.village, s: sim.village.state, island: made.island, config: made.config };
 }
-const wolf = (place: string, health = 28) => ({ id: 77, kind: "wolf", place, health });
+/** A creature a few steps away from someone. */
+function lurk(village: Village, near: Villager, kind = "wolf", health = 28) {
+  const [x, y, z] = village.freeSpot({ x: near.x + 5, z: near.z + 5 });
+  return { id: 77, kind, x, y, z, place: village.nearest({ x, z }).id, health };
+}
 
 test("a closed block room shelters people, an open one does not", () => {
-  const { village, island } = nightOf(2);
-  const yard = (village.state.yards.square = blocks.newYard());
-  const make = (d: string) => { blocks.build(yard, island.blocks, d, {}, plenty()); blocks.run(yard, island.blocks, { hour: 23, present: 0 }); return blocks.closedRooms(yard, island.blocks, 8); };
+  const { island } = nightOf(2);
+  const yard = blocks.newYard();
+  const make = (d: string) => { blocks.build(yard, island.blocks, d, {}, plenty()); blocks.run(yard, island.blocks, { hour: 23, present: 0 }); return blocks.closedRooms(yard, island.blocks).map((x) => x.cells.size); };
   assert.deepEqual(make("wood walls 0,0,0 4,2,4; wood 0,3,0 4,3,4"), [], "nobody can get in");
   assert.deepEqual(make("remove 2,0,4 2,1,4"), [], "a gap lets everything in");
   assert.deepEqual(make("door 2,0,4 2,1,4"), [27]);
@@ -394,33 +561,43 @@ test("a closed block room shelters people, an open one does not", () => {
   assert.deepEqual(make("remove 1,0,5; remove 3,3,3"), [], "a hole in the roof");
 });
 
-test("creatures hurt those outside, gear helps, and light keeps zombies away", async () => {
+test("creatures walk up to those outside, and walls, gear and light help", async () => {
   const { village, s, island } = nightOf(2);
   s.villagers.splice(2);
-  const [a, b] = s.villagers as [any, any];
-  s.creatures = [wolf("square")];
-  a.sheltered = true;
+  const [a, b] = s.villagers as [any, any], nest = await raise(village, a, "hut", "Nest");
+  village.random = () => 0.5;
+  await village.act(a, move({ action: "shelter" }));
+  assert.equal(roomAt(village, a)?.build, nest);
+  put(village, b, "meadow");
+  s.creatures = [lurk(village, b), lurk(village, a)];
+  s.creatures[1]!.id = 78;
+  a.health = b.health = 100;
   village.endRound();
-  assert.equal(a.health, 100);
+  assert.equal(a.health, 100, "a closed door keeps a wolf out");
   assert.equal(b.health, 100 - 15 - island.danger.cold);
+  assert.equal(Math.abs(s.creatures[0]!.x - b.x) + Math.abs(s.creatures[0]!.z - b.z), 1, "it came all the way");
   b.inventory = { leathers: 1, shield: 1, cloak: 1, hat: 1 };
   b.health = 100;
-  village.endRound();
-  assert.equal(b.health, 100 - (15 - 9));
-  s.creatures = [{ id: 5, kind: "zombie", place: "square", health: 48 }];
-  s.buildings.push({ id: 1, type: "campfire", name: "Fire", place: "square", founder: a.id, builders: [], missing: {}, done: true });
-  const before = b.health;
+  s.creatures.splice(1);
   s.round = 11;
   village.endRound();
-  assert.equal(b.health, before, "lit and warm");
-  assert.notEqual(s.creatures[0]?.place, "square");
+  assert.equal(b.health, 100 - (15 - 9));
 
-  s.creatures = [wolf("square", 20)];
-  b.inventory = { spear: 1, wood: 11 };
+  s.round = 10;
+  s.creatures = [];
+  await raise(village, b, "campfire", "Fire");
+  put(village, b, s.builds.at(-1)!);
+  Object.assign(b, { health: 100, inventory: {} });
+  s.creatures = [lurk(village, b, "zombie", 48)];
+  village.endRound();
+  assert.equal(b.health, 100, "lit and warm");
+
+  s.creatures = [lurk(village, b, "wolf", 20)];
+  b.inventory = { spear: 1, wood: 19 };
   await village.act(b, move({ action: "attack", target: "wolf 77" }));
-  assert.equal(s.creatures.length, 0);
-  assert.deepEqual(s.piles.square, { hide: 2, bone: 1, meat: 1 }, "what they cannot carry stays on the ground");
-  await village.act(b, move({ action: "give", target: a.name, text: "11 wood" }));
+  assert.equal(s.creatures.length, 0, b.recent.at(-1).text);
+  assert.deepEqual(s.piles[0]!.things, { hide: 2, bone: 1, meat: 1 }, "what they cannot carry stays on the ground");
+  b.inventory = { spear: 1 };
   await village.act(b, move({ action: "pick_up", target: "hide" }));
   await village.act(b, move({ action: "craft", target: "cloak" }));
   assert.deepEqual(b.inventory, { spear: 1, cloak: 1 });
@@ -429,20 +606,21 @@ test("creatures hurt those outside, gear helps, and light keeps zombies away", a
 test("death is final, leaves a grave and belongings, and the last one ends the story", async () => {
   const { sim, village, s, store, config } = nightOf(4);
   const moss = village.villager("moss");
-  Object.assign(moss, { health: 5, inventory: { stone: 4 }, place: "harbour" });
-  s.creatures = [wolf("harbour")];
+  put(village, moss, "harbour");
+  Object.assign(moss, { health: 5, inventory: { stone: 4 } });
+  s.creatures = [lurk(village, moss)];
   s.next = 3; // after Moss in the order
   village.endRound();
   assert.equal(village.villager("moss"), undefined);
   assert.equal(s.next, 2, "nobody loses a turn");
   assert.deepEqual([s.graves[0]!.name, s.graves[0]!.day, s.graves[0]!.cause], ["Moss", 4, "killed by a wolf"]);
-  assert.deepEqual(s.piles.harbour, { stone: 4 });
+  assert.deepEqual([s.piles[0]!.place, s.piles[0]!.things], ["harbour", { stone: 4 }]);
   assert.equal(village.nameOf("moss"), "Moss");
   store.set("world", s);
   const again = new Simulation(config, loadConfig(ROOT, true).island, store, quietOutside(), new Ledger(":memory:"));
   assert.equal(again.village.villager("moss"), undefined, "the dead do not come back after a restart");
-  for (const v of s.villagers) { v.health = 1; v.place = "square"; }
-  for (let i = s.villagers.length; i > 0; i--) { s.creatures = [wolf("square")]; s.round = 10; village.endRound(); }
+  for (const v of s.villagers) { v.health = 1; }
+  for (let i = s.villagers.length; i > 0; i--) { s.creatures = [lurk(village, s.villagers[0]!)]; s.round = 10; village.endRound(); }
   assert.equal(s.villagers.length, 0);
   assert.equal(sim.status, "ended");
   await sim.step();
@@ -461,7 +639,7 @@ test("villagers fight each other only where that is allowed, and never children"
     await village.act(a, move({ action: "attack", target: c.name }));
     assert.deepEqual([b.health, c.health], [allowed ? 94 : 100, 100]);
     assert.equal(village.options(c).some((o) => ["attack", "raise_child"].includes(o.action)), false);
-    s.creatures = [wolf("square")];
+    s.creatures = [lurk(village, c)];
     s.villagers = [c];
     village.endRound();
     assert.equal(c.health, 100);
@@ -472,7 +650,7 @@ test("an AI service that is down never costs a villager their life", async () =>
   const { sim, s } = nightOf(2, false, () => async () => { throw new Error("offline"); });
   s.villagers.splice(1);
   s.villagers[0]!.health = 1;
-  s.creatures = [wolf("square")];
+  s.creatures = [lurk(sim.village, s.villagers[0]!)];
   await sim.step();
   assert.equal(s.villagers[0]!.health, 1);
 });
@@ -569,8 +747,10 @@ test("a custom needs more than half the village, and each villager counts once",
 test("impossible or invented actions change nothing but the villager's memory", async () => {
   const { village } = setup();
   const v = village.villager("wren");
-  await village.act(v, move({ action: "gather" }));
+  await village.act(v, move({ action: "raise_child", target: "Moss", text: "Ember" }));
   assert.match(v.recent.at(-1)!.text, /not possible here/);
+  await village.act(v, move({ action: "gather", target: "gold" }));
+  assert.match(v.recent.at(-1)!.text, /wanted to gather "gold"/);
   await village.act(v, move({ action: "go", target: "Paris" }));
   assert.equal(v.place, "square");
   await village.act(v, move({ action: "explode" }));
@@ -716,7 +896,9 @@ test("only invited people get in, and only the keeper is in charge", async () =>
     for (let i = 0; i < config.bottles.maxPerVisitorPerDay; i++) assert.equal((await post("/api/bottles", { text: "hi" }, invite.key)).status, 201);
     assert.equal((await post("/api/bottles", { text: "hi" }, invite.key)).status, 429);
     assert.equal((await fetch(`${base}/api/bottles`, { method: "POST", headers: { cookie: `village_key=${keeperKey}`, "content-type": "text/plain" }, body: '{"text":"x"}' })).status, 415);
-    assert.match(turnPrompt(sim.village, Object.assign(sim.village.villager("wren"), { place: "beach" }), store.afloat()), /from "Ada <b>": "hi"/);
+    for (const p of ["/api/land", "/api/ground", "/api/builds"]) { assert.equal((await fetch(base + p)).status, 401, p); assert.equal((await fetch(base + p, { headers: as(invite.key) })).status, 200, p); }
+    put(sim.village, sim.village.villager("wren"), "beach");
+    assert.match(turnPrompt(sim.village, sim.village.villager("wren"), store.afloat()), /from "Ada <b>": "hi"/);
 
     const p = store.addPost({ day: 1, author: "wren", title: "<script>alert(1)</script>", body: "Hello & bye", status: "public" });
     store.addPost({ day: 1, author: "wren", title: "Secret draft", body: "x", status: "held" });

@@ -1,5 +1,6 @@
 import { missingCredential, villagerId, type Config, type Island, type VillagerConfig } from "./config.ts";
 import type { Ledger, Store, VillageEvent } from "./db.ts";
+import { bedtime } from "./homes.ts";
 import { parseMove, parseReflection, REFLECTION_SCHEMA, reflectionPrompt, systemPrompt, turnPrompt, turnSchema } from "./mind.ts";
 import type { Outside } from "./outside.ts";
 import { Declined, makeThink, type Think } from "./providers/index.ts";
@@ -7,7 +8,7 @@ import { Village, type Villager, type WorldState } from "./world.ts";
 
 export type Status = "running" | "resting" | "paused" | "budget" | "unwatched" | "empty" | "ended" | "trouble";
 export interface Problem { message: string; count: number; until: number }
-export type SimMessage = { type: "event"; event: VillageEvent } | { type: "state" } | { type: "thinking"; id: string | null };
+export type SimMessage = ({ type: "acts" } & NonNullable<ReturnType<Village["takeActs"]>>) | { type: "event"; event: VillageEvent } | { type: "state" } | { type: "thinking"; id: string | null };
 
 export class Simulation {
   config: Config;
@@ -129,6 +130,9 @@ export class Simulation {
   /** Notes something in the story that villagers do not know about. */
   notice(text: string) { this.log({ kind: "notice", actor: null, place: null, text, data: null }); }
 
+  /** Tells whoever is watching what happened in the land. */
+  private show() { const acts = this.village.takeActs(); if (acts) this.onMessage({ type: "acts", ...acts }); }
+
   /** One villager's turn, or at night one villager's reflection. */
   async step(): Promise<void> {
     if (this.busy || !this.village.state.villagers.length) return;
@@ -142,7 +146,7 @@ export class Simulation {
         this.onMessage({ type: "thinking", id: v.id });
         try {
           await (night ? this.reflect(v) : this.turn(v));
-          if (night) this.village.runYards();
+          if (night) this.village.runBuilds();
           this.problems.delete(v.id);
         } catch (e) {
           if (e instanceof Declined) this.village.remember(v, "My mind went quiet for a while.");
@@ -161,6 +165,7 @@ export class Simulation {
       this.busy = false;
       this.thinking = null;
       for (const done of this.whenIdle.splice(0)) done();
+      this.show();
       this.onMessage({ type: "thinking", id: null });
       this.onMessage({ type: "state" });
     }
@@ -180,6 +185,7 @@ export class Simulation {
     await this.village.act(v, move);
   }
   private async reflect(v: Villager) {
+    if (!this.config.danger) { bedtime(this.village, v); this.show(); }
     v.mind = parseReflection(await this.ask(v, "reflection", REFLECTION_SCHEMA, reflectionPrompt(this.village, v)), this.village, v);
     this.store.saveSnapshot(v.id, this.village.state.day, v.mind);
     this.log({ kind: "diary", actor: v.id, place: v.place, text: v.mind.diary, data: { mood: v.mind.mood } });

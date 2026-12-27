@@ -1,6 +1,10 @@
-import { describe, explain, guide } from "./blocks.ts";
+import { closedRooms, describe, explain, guide, partsAt } from "./blocks.ts";
+import { boxGap, residents, roomAt } from "./builds.ts";
 import * as danger from "./danger.ts";
 import * as family from "./family.ts";
+import * as gear from "./gear.ts";
+import { treeName, survey } from "./ground.ts";
+import * as homes from "./homes.ts";
 import { clean } from "./text.ts";
 import { clamp, listItems, type Mind, type Move, type Village, type Villager } from "./world.ts";
 
@@ -11,7 +15,7 @@ const object = (properties: Record<string, unknown>) => ({ type: "object", prope
 /** One turn. Only the actions that exist in this world can be chosen. */
 export const turnSchema = (village: Village) => object({
   thought: str("Your private thinking, one or two sentences. Nobody in the village hears it."),
-  say: str("What you say aloud to whoever is at the same place. Empty string to stay silent."),
+  say: str("What you say aloud to whoever is near you. Empty string to stay silent."),
   action: { type: "string", enum: village.actions, description: "One action from the list of what you can do right now." },
   target: str("The action's target exactly as listed, or an empty string."),
   text: str("The words the action needs (letter, reply, article, custom, name, topic, block design), or an empty string."),
@@ -32,18 +36,23 @@ export const REFLECTION_SCHEMA = object({
 /** Every villager gets the same words, whatever model they run on, so differences come from the model. */
 export function systemPrompt(village: Village, v: Villager): string {
   const { island, config } = village;
-  return `You are ${v.name}, one of ${village.state.villagers.length} villagers on a small island called ${config.villageName}. Each of you is an AI language model living out a life here, and nobody has told you which model anyone is. There is no assignment and no score. What you value, how you treat the others and what this village becomes are up to all of you.
+  return `You are ${v.name}, one of ${village.state.villagers.length} villagers on an island called ${config.villageName}. Each of you is an AI language model living out a life here, and nobody has told you which model anyone is. There is no assignment and no score. What you value, how you treat the others and what this village becomes are up to all of you.
 
 How life works
 - A day has ${config.pace.roundsPerDay} turns${config.danger ? ", and the night a few more" : ""}. Each turn you may say something aloud and do one thing.
-- Only people at the same place hear you. Letters reach anyone, anywhere.
+- Only people near you hear you. Letters reach anyone, anywhere.
+- The island is made of blocks. You choose what to do, and your body does the walking and the work. Trees you cut down are gone until new ones grow, and digging leaves holes.
+- You can gather wood, stone, clay, iron, fruit and fish wherever they are, not only at the named places. You carry at most ${island.carryLimit} things.
 - Work costs energy; resting restores it. Fullness falls over time; eating restores it. With too little energy you cannot work, and at zero fullness the only work you can manage is gathering food. ${config.danger ? "Hunger does not kill, but without food you do not heal." : "Nobody dies."}
-${config.building === "blocks" ? "" : `- Ready-made buildings: ${Object.entries(island.buildings).map(([k, b]) => `${k} (${listItems(b.needs)}; ${b.about})`).join(", ")}.
-`}- A custom is adopted when more than half the village supports it.
-- Each night you look back on the day and decide what to carry with you.${village.hasBlocks ? `\n\n${guide(island.blocks)}` : ""}${config.danger ? `\n\n${danger.guide(village)}\n\n${family.guide(village)}` : ""}
+${config.building === "blocks" ? "" : `- Ready-made buildings: ${Object.entries(island.buildings).map(([k, b]) => `${k} (${listItems(b.needs)}; ${b.about})`).join(", ")}. They go up on free ground near where you stand.
+`}${gear.guide(village)}
+- A custom is adopted when more than half the village supports it.
+- Each night you look back on the day and decide what to carry with you.
+
+${homes.guide(village)}${village.hasBlocks ? `\n\n${guide(island.blocks)}` : ""}${config.danger ? `\n\n${danger.guide(village)}\n\n${family.guide(village)}` : ""}
 
 Places
-${island.places.map((p) => `- ${p.name}: ${p.about}${p.resource ? ` You can gather ${p.resource} here.` : ""}`).join("\n")}
+${island.places.map((p) => `- ${p.name}: ${p.about}${p.resource ? ` Good for ${p.resource}.` : ""}`).join("\n")}
 
 The world outside is real
 - The radio brings real news, encyclopedia entries and weather. Bottles come from real people. The village paper is public and real people read it.
@@ -74,22 +83,27 @@ Lasting memories:
 ${bullets(m.memories, "None yet.")}`;
 }
 
-/** What stands in the yard here, in the same words used to build it, and how the machines behaved. */
-function yardText(village: Village, v: Villager): string {
-  const { state, island } = village, yard = village.yard(v.place);
-  const elsewhere = Object.entries(state.yards).filter(([id]) => id !== v.place).flatMap(([id, y]) => (y.works.length ? [`${y.works.map((w) => `"${w.name}" (${village.nameOf(w.by)})`).join(", ")} at the ${village.place(id).name}`] : []));
-  const inHand = listItems(v.blocks ?? {}), lines: string[] = [];
-  if (!yard || !Object.keys(yard.blocks).length) lines.push("The yard here is empty.");
-  else {
-    lines.push(`In the yard here: ${describe(yard, island.blocks)}`);
-    if (yard.works.length) lines.push(`Named: ${yard.works.map((w) => `"${w.name}", from ${w.from.join(",")} to ${w.to.join(",")}, begun by ${village.nameOf(w.by)}`).join("; ")}`);
-    if (Object.values(yard.blocks).some((b) => island.blocks.kinds[b.k]?.part === "chest")) lines.push(`The chests here hold: ${listItems(yard.store) || "nothing"}`);
-    const parts = explain(yard, island.blocks);
-    if (parts.length) lines.push(`What the electric parts here did in the last turn:\n${bullets(parts, "")}`);
+/** What stands close by, in the same words used to build it, and how the machines behaved. */
+function buildsText(village: Village, v: Villager): string {
+  const { state, island } = village, here = village.nearBuilds(v), lines: string[] = [];
+  const who = (ids: string[]) => ids.map((id) => village.nameOf(id)).join(" and ");
+  let room = 3000;
+  for (const b of here) {
+    const lives = residents(village, b), beds = closedRooms(b, island.blocks).reduce((n, r) => n + r.beds.length, 0), chest = partsAt(b, island.blocks, "chest").length > 0;
+    const facts = [b.type ?? (b.landmark ? "always been here" : `made by ${who(b.builders)}`), !village.done(b) && `unfinished, still needs ${listItems(b.missing)}`, lives.length && `home of ${lives.map((o) => (o === v ? "you" : o.name)).join(" and ")}`, beds && `${beds} ${beds === 1 ? "bed" : "beds"}`, chest && `chest holds ${listItems(b.store) || "nothing"}`];
+    lines.push(`- "${b.name}": ${facts.filter(Boolean).join("; ")}`);
+    if (!village.hasBlocks || b.type || b.landmark || room < 200) continue;
+    const design = describe(b, island.blocks, room), parts = explain(b, island.blocks);
+    room -= design.length;
+    lines.push(`  Its blocks: ${design}`);
+    if (parts.length) lines.push(`  What its electric parts did in the last turn: ${parts.join(". ")}`);
   }
-  if (elsewhere.length) lines.push(`Built elsewhere: ${elsewhere.join("; ")}`);
-  if (inHand) lines.push(`Finished blocks in your hands: ${inHand}`);
-  return `\nBuilding yard:\n${lines.join("\n")}\n`;
+  const far = state.builds.filter((b) => !b.landmark && !here.includes(b)).sort((a, b) => Number(b.id === v.home) - Number(a.id === v.home) || boxGap(a, v.x, v.z) - boxGap(b, v.x, v.z)).slice(0, 12);
+  const inHand = listItems(v.blocks ?? {});
+  return `Buildings near you:
+${lines.join("\n") || "None."}
+Further away:
+${bullets(far.map((b) => `${b.type ? `${b.type} ` : ""}"${b.name}" ${village.whereIs(b)}${b.id === v.home ? ", your home" : ""}${village.done(b) ? "" : ` (unfinished, still needs ${listItems(b.missing)})`}`), "None.")}${inHand ? `\nFinished blocks in your hands: ${inHand}` : ""}`;
 }
 
 const recentText = (v: Villager) => bullets(v.recent.map((r) => `Day ${r.day}, ${clock(r.hour)}: ${r.text}`), "Nothing yet. You have just arrived.");
@@ -97,12 +111,11 @@ const recentText = (v: Villager) => bullets(v.recent.map((r) => `Day ${r.day}, $
 export function turnPrompt(village: Village, v: Villager, bottles: { id: number; sender: string; text: string }[]): string {
   const s = village.state, { config } = village;
   const here = village.place(v.place);
-  const present = village.at(v.place).filter((o) => o.id !== v.id).map((o) => o.name);
-  const buildings = s.buildings.map((b) => `${b.type} "${b.name}" at the ${village.place(b.place)?.name}${b.done ? "" : ` (unfinished, still needs ${listItems(b.missing)})`}`);
+  const present = village.near(v).filter((o) => o !== v).map((o) => o.name), room = roomAt(village, v), found = survey(village, v);
   const adopted = s.customs.filter((c) => c.status === "adopted").map((c) => c.text);
   const proposed = s.customs.filter((c) => c.status === "proposed").slice(-8).map((c) => `${c.id}: ${c.text} (proposed by ${village.nameOf(c.by)}, ${c.supporters.length} for, ${c.opponents.length} against)`);
-  const atBeach = here.has?.includes("bottles");
-  const news = v.links.length && here.has?.includes("radio") ? `\nThings you found on the radio and could read more about:\n${v.links.map((l, i) => `${i + 1}: ${l.title}`).join("\n")}\n` : "";
+  const at = Math.hypot(here.x - v.x, here.z - v.z) <= 16, atBeach = at && here.has?.includes("bottles");
+  const news = v.links.length && at && here.has?.includes("radio") ? `\nThings you found on the radio and could read more about:\n${v.links.map((l, i) => `${i + 1}: ${l.title}`).join("\n")}\n` : "";
   const sea = atBeach
     ? `\nBottles on the sand, from real people outside:\n${bottles.length ? bottles.map((b) => `${b.id}: from ${JSON.stringify(b.sender)}: ${JSON.stringify(b.text)}`).join("\n") : "None right now."}\n`
     : bottles.length ? `\nWord is that ${bottles.length === 1 ? "an unanswered bottle lies" : "unanswered bottles lie"} on the beach.\n` : "";
@@ -111,16 +124,15 @@ export function turnPrompt(village: Village, v: Villager, bottles: { id: number;
 What happened recently, oldest first:
 ${recentText(v)}
 
-The village:
-${bullets(buildings, config.building === "blocks" ? "No ready-made buildings." : "No ready-made buildings yet.")}
+${buildsText(village, v)}
 Customs you all agreed on:
 ${bullets(adopted, "None yet.")}
 Customs being discussed:
 ${bullets(proposed, "None.")}
-${village.hasBlocks ? yardText(village, v) : ""}${sea}${news}
-${s.graves.length ? `The dead: ${s.graves.map((g) => `${g.name} (day ${g.day}, ${g.cause})`).join("; ")}\n` : ""}Now: day ${s.day}, ${clock(village.hour)}${config.danger && village.isNight ? ", night" : ""}. You are at the ${here.name}. ${here.about}
+${sea}${news}
+${s.graves.length ? `The dead: ${s.graves.map((g) => `${g.name} (day ${g.day}, ${g.cause})`).join("; ")}\n` : ""}Now: day ${s.day}, ${clock(village.hour)}${config.danger && village.isNight ? ", night" : ""}. You are ${room ? `inside "${room.build.name}", ` : ""}${village.whereIs(v)}.${at ? ` ${here.about}` : ""}${found.wood ? ` There are ${treeName(village, found.wood)} near you.` : ""}
 With you: ${present.join(", ") || "nobody"}.
-Fullness ${v.fullness}/100, energy ${v.energy}/100. You carry: ${listItems(v.inventory) || "nothing"}.${config.danger ? `\n${danger.senses(village, v)}` : ""}${v.parents ? `\nYour parents: ${v.parents.map((p) => village.nameOf(p)).join(" and ")}.` : ""}
+Fullness ${v.fullness}/100, energy ${v.energy}/100. You carry: ${listItems(v.inventory) || "nothing"}. ${v.home === undefined ? "You have no home." : `Your home is "${homes.homeOf(village, v)?.name}".`}${config.danger ? `\n${danger.senses(village, v)}` : ""}${v.parents ? `\nYour parents: ${v.parents.map((p) => village.nameOf(p)).join(" and ")}.` : ""}
 
 What you can do right now:
 ${village.options(v).map((o) => `- ${o.action}: ${o.hint}${o.targets.length ? ` [targets: ${o.targets.join(" | ")}]` : ""}`).join("\n")}

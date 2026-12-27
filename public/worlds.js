@@ -109,14 +109,14 @@ export async function drawWorlds(root, goBack) {
     const actions = h("div", { className: "row" });
     const title = h("h2", {}, w.name);
     const box = h("section", { className: "world" }, title,
-      h("p", { className: "soft" }, `Day ${w.day}. ${w.ended ? "Everyone has died; the story is over" : w.open ? (w.running ? "Open and running" : "Open, not running right now") : "Resting"}. Last active ${when(w.played)}.${w.copiedFrom ? ` Copied from ${w.copiedFrom.name} on day ${w.copiedFrom.day}.` : ""}${w.danger ? ` Dangerous nights${w.fighting ? ", and villagers can fight each other" : ""}.` : ""}`),
+      h("p", { className: "soft" }, `Day ${w.day}. ${w.old ? "Made for the old, smaller island, so it can no longer be opened" : w.ended ? "Everyone has died; the story is over" : w.open ? (w.running ? "Open and running" : "Open, not running right now") : "Resting"}. Last active ${when(w.played)}.${w.copiedFrom ? ` Copied from ${w.copiedFrom.name} on day ${w.copiedFrom.day}.` : ""}${w.danger ? ` Dangerous nights${w.fighting ? ", and villagers can fight each other" : ""}.` : ""}`),
       h("ul", { className: "cast" }, w.villagers.map((v) => h("li", {}, swatch(v.color), ` ${v.name} `, h("span", { className: "soft" }, v.model)))), actions, error);
     const act = (path, then) => (e) => attempt(e.target, error, async () => { await api(`worlds/${path}`, { id: w.id }); then(); });
-    const normal = () => actions.replaceChildren(...[
+    const normal = () => actions.replaceChildren(...(w.old ? [h("button", { className: "link danger", onclick: confirm }, "Delete")] : [
       w.open ? goBack && h("button", { className: "plain", onclick: goBack }, "Go there") : h("button", { className: "plain", onclick: act("open", reopen) }, "Open"),
       h("button", { className: "plain", onclick: () => show(() => copyView(w)) }, "Save a copy"),
       h("button", { className: "link", onclick: rename }, "Rename"),
-      h("button", { className: "link danger", onclick: confirm }, "Delete")].filter(Boolean));
+      h("button", { className: "link danger", onclick: confirm }, "Delete")]).filter(Boolean));
     const confirm = () => {
       const no = h("button", { className: "plain", onclick: normal }, "Keep it");
       actions.replaceChildren(h("span", {}, `Delete ${w.name} and everything that happened in it? This cannot be undone.`), h("button", { className: "plain danger", onclick: act("remove", w.open ? reopen : () => show(listView)) }, "Delete forever"), no);

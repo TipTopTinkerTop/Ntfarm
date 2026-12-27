@@ -1,7 +1,7 @@
 import { clean } from "./text.ts";
 
 /**
- * Building yards: a grid of blocks at each place, and the electricity that runs through it.
+ * Building with blocks: the design language, and the electricity that runs through what is built.
  *
  * Time moves in ticks. Wires carry power instantly; every logic part answers one tick later,
  * so loops are well defined and can be used as clocks and memory.
@@ -9,37 +9,38 @@ import { clean } from "./text.ts";
 export type Part =
   | "wire" | "power" | "switch" | "button" | "daylight" | "presence" | "gauge"
   | "and" | "or" | "not" | "xor" | "delay" | "toggle"
-  | "lamp" | "door" | "bell" | "harvest" | "grow" | "heat" | "chest" | "sign";
+  | "lamp" | "door" | "bell" | "harvest" | "grow" | "heat" | "chest" | "sign" | "bed" | "stove" | "torch" | "crop";
 export interface BlockKind {
   /** Materials for one batch, and how many blocks a batch makes. */
   needs: Record<string, number>;
   makes: number;
   color: string;
+  /** Surface pattern in the browser. */
+  texture?: string;
   about?: string;
   part?: Part;
   /** Can be given a colour of its own. */
   paint?: boolean;
   clear?: boolean;
-  /** How many of this machine count at one place. */
+  /** How many of this machine count in one build. */
   atMost?: number;
-  restBonus?: number;
 }
 export interface BlockRules {
   size: [number, number, number];
   ticksPerTurn: number;
   daylight: { from: number; to: number };
   chestHolds: number;
+  /** Empty cells one person needs in a closed room. */
+  roomCells: number;
   kinds: Record<string, BlockKind>;
 }
 export type Direction = "east" | "west" | "up" | "down" | "south" | "north";
 /** k: kind, d: direction, n: number, c: colour, s: words on it. */
 export interface Block { k: string; d?: Direction; n?: number; c?: string; s?: string }
-export interface Work { name: string; by: string; day: number; from: [number, number, number]; to: [number, number, number] }
 export interface Yard {
   /** Changes whenever a block does. */
   version: number;
   blocks: Record<string, Block>;
-  works: Work[];
   /** What all chests here hold together. */
   store: Record<string, number>;
   /** What switches and logic parts remember between turns. */
@@ -58,9 +59,8 @@ const SOURCES = new Set<Part>(["power", "switch", "button", "daylight", "presenc
 const GATES = new Set<Part>(["and", "or", "not", "xor", "delay", "toggle"]);
 const USERS = new Set<Part>(["lamp", "door", "bell", "harvest", "grow", "heat"]);
 const MAX_CHANGES = 600;
-const MAX_WORKS = 24;
 
-export const newYard = (): Yard => ({ version: 0, blocks: {}, works: [], store: {}, memory: {}, signals: {}, made: {} });
+export const newYard = (): Yard => ({ version: 0, blocks: {}, store: {}, memory: {}, signals: {}, made: {} });
 const cell = (p: readonly number[]) => p.join(",");
 const spot = (at: string) => at.split(",").map(Number) as [number, number, number];
 const beside = (at: string, d: Direction) => { const p = spot(at), q = DIRECTIONS[d]; return cell([p[0] + q[0], p[1] + q[1], p[2] + q[2]]); };
@@ -85,7 +85,7 @@ function readCommand(line: string, rules: BlockRules): Command {
   if (spots.length > 2) throw new Error("more than two positions; use one command for each box");
   const [a, b = a] = spots as [[number, number, number], [number, number, number]?];
   const from = a!.map((n, i) => Math.min(n, b![i]!)) as [number, number, number], to = a!.map((n, i) => Math.max(n, b![i]!)) as [number, number, number];
-  if (from.some((n) => n < 0) || to.some((n, i) => n >= rules.size[i]!)) throw new Error(`outside the yard, which ends at ${cell(rules.size.map((n) => n - 1))}`);
+  if (from.some((n) => n < 0) || to.some((n, i) => n >= rules.size[i]!)) throw new Error(`too far out; a build ends at ${cell(rules.size.map((n) => n - 1))}`);
   const tokens = bare.toLowerCase().split(/[\s,:=]+/).filter((t) => t && !["place", "to", "at", "from", "facing", "the", "a", "block", "blocks", "of"].includes(t));
   const walls = tokens.includes("walls");
   if (tokens.some((t) => ["remove", "clear", "delete", "air"].includes(t))) return { remove: true, walls, block: null, from, to };
@@ -116,9 +116,9 @@ export interface BuildResult { placed: Record<string, number>; removed: Record<s
 
 /**
  * Carries out a design as far as possible, in order. Uses blocks in hand first and makes
- * new ones from the goods carried; both are changed in place.
+ * new ones from the goods carried; both are changed in place. With `replace`, later commands win.
  */
-export function build(yard: Yard, rules: BlockRules, design: string, hand: Record<string, number>, goods: Record<string, number>): BuildResult {
+export function build(yard: Yard, rules: BlockRules, design: string, hand: Record<string, number>, goods: Record<string, number>, replace = false): BuildResult {
   const placed: Record<string, number> = {}, removed: Record<string, number> = {}, problems: string[] = [], touched: string[] = [];
   const short: Record<string, number> = {};
   let taken = 0, changes = 0, stuck = false;
@@ -139,7 +139,7 @@ export function build(yard: Yard, rules: BlockRules, design: string, hand: Recor
         changes++;
         continue;
       }
-      if (old) { taken++; continue; }
+      if (old && !replace) { taken++; continue; }
       const { k } = c.block!, kind = rules.kinds[k]!;
       if (!hand[k]) {
         if (Object.entries(kind.needs).some(([m, n]) => (goods[m] ?? 0) < n)) { add(short, k); continue; }
@@ -157,30 +157,16 @@ export function build(yard: Yard, rules: BlockRules, design: string, hand: Recor
   if (total(short)) problems.push(`Not enough material for ${counts(short)}.`);
   if (taken) problems.push(`${taken} ${taken === 1 ? "cell was" : "cells were"} already taken by other blocks.`);
   if (stuck) problems.push(`I stopped after ${MAX_CHANGES} changes, which is all one turn allows.`);
-  if (changes) {
-    yard.version++;
-    yard.works = yard.works.filter((w) => Object.keys(yard.blocks).some((at) => inside(w, at)));
-  }
+  if (changes) yard.version++;
   return { placed, removed, problems, touched };
 }
 const same = (a: Block, b: Block) => a.k === b.k && a.d === b.d && a.n === b.n && a.c === b.c && a.s === b.s;
-const inside = (w: Work, at: string) => spot(at).every((n, i) => n >= w.from[i]! && n <= w.to[i]!);
 export const counts = (o: Record<string, number>) => Object.entries(o).filter(([, n]) => n > 0).map(([k, n]) => `${n} ${k}`).join(", ");
 
-/** Gives new blocks a name on the map. Adding to something that is already named keeps its name. */
-export function nameWork(yard: Yard, touched: string[], name: string, by: { id: string; name: string }, day: number): string {
-  const spots = touched.map(spot);
-  const from = [0, 1, 2].map((i) => Math.min(...spots.map((p) => p[i]!))) as Work["from"], to = [0, 1, 2].map((i) => Math.max(...spots.map((p) => p[i]!))) as Work["to"];
-  const known = name ? yard.works.find((w) => w.name.toLowerCase() === name.toLowerCase()) : yard.works.find((w) => touched.some((at) => inside(w, at)));
-  if (known) {
-    known.from = known.from.map((n, i) => Math.min(n, from[i]!)) as Work["from"];
-    known.to = known.to.map((n, i) => Math.max(n, to[i]!)) as Work["to"];
-    return known.name;
-  }
-  const work = { name: name || `${by.name}'s work`, by: by.id, day, from, to };
-  yard.works.push(work);
-  if (yard.works.length > MAX_WORKS) yard.works.shift();
-  return work.name;
+/** How far a design reaches to the east and south, in cells. */
+export function extent(blocks: Record<string, Block>): { w: number; d: number } {
+  const all = Object.keys(blocks).map(spot);
+  return { w: Math.max(0, ...all.map((p) => p[0] + 1)), d: Math.max(0, ...all.map((p) => p[2] + 1)) };
 }
 
 /** Writes a yard back in the design language, joining equal blocks into boxes. Working parts come first. */
@@ -307,44 +293,53 @@ function duties(yard: Yard): Map<string, number> {
   return out;
 }
 
-/** Machines of one sort that had power for at least half of the last turn, up to what counts at one place. */
-export function working(yard: Yard, rules: BlockRules, part: Part): { count: number; kind: BlockKind | null } {
+/** Doors that power holds open. */
+export function openDoors(yard: Yard, rules: BlockRules): Set<string> {
   const on = duties(yard);
-  const at = circuitOf(yard, rules).users.filter((x) => partOf(rules, yard.blocks[x]) === part && (on.get(x) ?? 0) >= 0.5);
-  const kind = at.length ? rules.kinds[yard.blocks[at[0]!]!.k]! : null;
-  return { count: Math.min(at.length, kind?.atMost ?? Infinity), kind };
+  return new Set([...on].filter(([at, d]) => d >= 0.5 && partOf(rules, yard.blocks[at]) === "door").map(([at]) => at));
 }
 
-/** Sizes of the closed rooms in a yard: air that nothing outside can reach, with a door to get in by. */
-export function closedRooms(yard: Yard, rules: BlockRules, smallest: number): number[] {
-  const on = duties(yard), [w, h, d] = rules.size;
-  const open = (at: string) => {
-    const b = yard.blocks[at], p = partOf(rules, b);
-    return !b || p === "wire" || p === "sign" || p === "switch" || p === "button" || (p === "door" && (on.get(at) ?? 0) >= 0.5);
-  };
+/** A closed room: air that nothing outside can reach, with a door to get in by. */
+export interface Room { cells: Set<string>; beds: string[]; holds: number }
+const THIN = new Set<Part>(["wire", "sign", "switch", "button", "torch", "crop"]);
+const roomsOf = new WeakMap<Yard, { key: string; rooms: Room[] }>();
+export function closedRooms(yard: Yard, rules: BlockRules): Room[] {
+  const ajar = openDoors(yard, rules), key = `${yard.version} ${[...ajar].join(" ")}`, cached = roomsOf.get(yard);
+  if (cached?.key === key) return cached.rooms;
+  const rooms: Room[] = [];
+  roomsOf.set(yard, { key, rooms });
+  const all = Object.keys(yard.blocks).map(spot), size = [0, 1, 2].map((i) => Math.max(0, ...all.map((p) => p[i]! + 1)));
+  if (!Object.values(yard.blocks).some((b) => partOf(rules, b) === "door")) return rooms;
+  const open = (at: string) => { const p = partOf(rules, yard.blocks[at]); return !yard.blocks[at] || THIN.has(p!) || ajar.has(at); };
   const seen = new Set<string>();
-  /** Everything reachable from here, staying within one cell of the yard. */
+  /** Everything reachable from here, staying within one cell of the build. */
   const flood = (start: string) => {
     const found = [start];
     seen.add(start);
     for (const here of found) for (const side of SIDES) {
-      const next = beside(here, side), [x, y, z] = spot(next);
-      if (x < -1 || y < 0 || z < -1 || x > w || y > h || z > d || seen.has(next) || !open(next)) continue;
+      const next = beside(here, side), p = spot(next);
+      if (p[1] < 0 || p.some((n, i) => n < -1 || n > size[i]!) || seen.has(next) || !open(next)) continue;
       seen.add(next);
       found.push(next);
     }
     return found;
   };
-  if (!Object.values(yard.blocks).some((b) => partOf(rules, b) === "door")) return [];
-  flood("-1,0,-1");
-  const rooms: number[] = [];
-  for (let x = 0; x < w; x++) for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) {
+  flood(`-1,${size[1]},-1`);
+  for (let x = 0; x < size[0]!; x++) for (let y = 0; y < size[1]!; y++) for (let z = 0; z < size[2]!; z++) {
     const at = cell([x, y, z]);
     if (seen.has(at) || !open(at)) continue;
-    const room = flood(at);
-    if (room.length >= smallest && room.some((c) => SIDES.some((side) => partOf(rules, yard.blocks[beside(c, side)]) === "door"))) rooms.push(room.length);
+    const cells = new Set(flood(at)), next = new Set([...cells].flatMap((c) => SIDES.map((side) => beside(c, side)))), is = (p: Part) => [...next].filter((c) => partOf(rules, yard.blocks[c]) === p);
+    if (cells.size >= rules.roomCells && is("door").length) rooms.push({ cells, beds: is("bed"), holds: Math.floor(cells.size / rules.roomCells) });
   }
   return rooms;
+}
+
+/** Positions of every block with this part. */
+export const partsAt = (yard: Yard, rules: BlockRules, part: Part) => Object.keys(yard.blocks).filter((at) => partOf(rules, yard.blocks[at]) === part);
+/** Positions of machines or lamps that had power for at least half of the last turn. */
+export function powered(yard: Yard, rules: BlockRules, part: Part): string[] {
+  const on = duties(yard);
+  return [...on].filter(([at, d]) => d >= 0.5 && partOf(rules, yard.blocks[at]) === part).map(([at]) => at);
 }
 
 /** Explains what every electric part did in the last turn, and why anything without power has none. */
@@ -378,11 +373,12 @@ export function guide(rules: BlockRules): string {
   const [w, h, d] = rules.size, made = (k: BlockKind) => `${k.makes} from ${counts(k.needs)}`;
   const list = (parts: (string | undefined)[]) => Object.entries(rules.kinds).filter(([, k]) => parts.includes(k.part)).map(([name, k]) => `${name} (${made(k)}${k.about ? `; ${k.about}` : ""})`).join(", ");
   return `Building with blocks
-- Every place has a yard of ${w} by ${d} cells, ${h} high. A position is x,y,z: x grows to the east, y grows upward, z grows to the south. 0,0,0 is the ground in the north-west corner and ${cell(rules.size.map((n) => n - 1))} is the far top corner.
+- Each thing you build has its own name and its own grid, up to ${w} by ${d} cells and ${h} high. A position is x,y,z: x grows to the east, y grows upward, z grows to the south. 0,0,0 is on the ground in the north-west corner. A new build is placed on free ground near you; use the name of something nearby to change it.
 - A design is a list of commands with semicolons between them. Each fills one cell or a whole box, for example: wood 0,0,0 5,0,5; wood walls 0,1,0 5,3,5; remove 2,1,5 2,2,5; tile blue 0,4,0 5,4,5; sign 1,1,6 "Come in"
 - "walls" fills only the four sides of a box. A cell that is taken must be removed first. You can write a large design in one turn and go on another day.
+- You are two blocks tall, so a doorway is two doors high. People open doors by hand; creatures cannot.
 - Blocks are made on the spot from what you carry. Blocks you remove stay in your hands for later. Anyone can add to, change or remove anything.
-- Plain blocks: ${list([undefined, "sign", "chest"])}.
+- Plain blocks: ${list([undefined, "sign", "chest", "bed", "stove", "torch", "crop"])}.
 
 Electricity
 - Wire carries power through touching wire of the same kind; different kinds of wire do not mix. Parts touch on their six sides. Plain blocks do not carry power.

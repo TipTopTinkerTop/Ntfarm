@@ -24,6 +24,8 @@ export interface WorldMeta {
 }
 export interface WorldRules { building: Building; danger: boolean; fighting: boolean }
 export interface World { id: string; meta: WorldMeta; config: Config; store: Store; sim: Simulation }
+/** A save from the first, smaller island. It is kept, but can not be opened any more. */
+export interface OldWorld { id: string; meta: WorldMeta; day: number; played: number }
 export type ModelChoice = Pick<VillagerConfig, "provider" | "model" | "price">;
 
 /** A mistake the keeper can fix, in words meant for them. */
@@ -41,6 +43,7 @@ export class Worlds {
   private island: Island;
   private outside: Outside;
   private all = new Map<string, World>();
+  private old = new Map<string, OldWorld>();
   private modelCache: { at: number; list: ReturnType<Worlds["findModels"]> } | null = null;
 
   constructor(dataDir: string, config: Config, island: Island, outside: Outside) {
@@ -88,10 +91,16 @@ export class Worlds {
     return { ...v, ...(effort ? { effort } : {}), ...(maxOutputTokens ? { maxOutputTokens } : {}), ...(price && !known?.price ? { price } : {}) };
   }
 
-  private load(id: string): World {
+  private load(id: string): World | null {
     const store = new Store(this.file(id));
     const meta = store.get<WorldMeta>("meta");
     if (!meta) { store.close(); throw new Error("it is not a saved world"); }
+    const saved = store.get<WorldState>("world");
+    if (saved && !saved.land) {
+      this.old.set(id, { id, meta, day: saved.day, played: store.lastEventAt() ?? meta.created });
+      store.close();
+      return null;
+    }
     // Prices follow the config, because providers change them.
     const villagers = meta.villagers.map((v) => {
       const price = knownModel(this.config, v.provider, v.model)?.price ?? v.price;
@@ -117,6 +126,7 @@ export class Worlds {
   isOpen(id: string) { return this.ledger.openWorld === id; }
   private must(id: string): World {
     const w = this.get(id);
+    if (this.old.has(id)) throw new Refused("That world was made for the old island and can no longer be opened.");
     if (!w) throw new Refused("That world no longer exists.");
     return w;
   }
@@ -150,7 +160,7 @@ export class Worlds {
     const store = new Store(this.file(id));
     store.set("meta", meta);
     store.close();
-    return this.load(id);
+    return this.load(id)!;
   }
 
   /** Opens a world and leaves the current one paused, exactly where it was. */
@@ -197,21 +207,26 @@ export class Worlds {
     store.set("meta", { ...from.meta, name: newName, created: Date.now(), copiedFrom: { name: from.meta.name, day }, villagers, ...now } satisfies WorldMeta);
     store.set("paused", true);
     store.close();
-    const copy = this.load(copyId);
+    const copy = this.load(copyId)!;
     copy.sim.notice(`This world was copied from "${from.meta.name}" on day ${day}. ${changed.join(" ")}`.trim());
     return copy;
   }
 
   async remove(id: string) {
-    const w = this.must(id);
-    w.sim.stop();
+    if (!this.old.delete(id)) {
+      const w = this.must(id);
+      w.sim.stop();
+      this.all.delete(id);
+      await w.sim.idle();
+      w.store.close();
+    }
     if (this.isOpen(id)) this.ledger.openWorld = null;
-    this.all.delete(id);
-    await w.sim.idle();
-    w.store.close();
     for (const end of ["", "-wal", "-shm"]) rmSync(this.file(id) + end, { force: true });
   }
 
+  oldWorlds() {
+    return [...this.old.values()].map(({ id, meta, day, played }) => ({ id, name: meta.name, old: true, open: false, day, played, copiedFrom: meta.copiedFrom, villagers: meta.villagers.map((v) => ({ id: villagerId(v.name), name: v.name, color: v.color, provider: v.provider, model: v.model })) }));
+  }
   summary(w: World) {
     const s = w.store.get<WorldState>("world");
     return {

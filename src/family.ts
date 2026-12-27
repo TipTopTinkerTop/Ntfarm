@@ -1,4 +1,5 @@
 import { villagerId, type VillagerConfig } from "./config.ts";
+import { enter } from "./homes.ts";
 import { clean } from "./text.ts";
 import { listItems, type Move, type Option, type Village, type Villager } from "./world.ts";
 
@@ -19,7 +20,7 @@ function couldRaise(village: Village, v: Villager): boolean {
 export function options(village: Village, v: Villager): Option[] {
   const s = village.state, { family } = village.island;
   if (s.villagers.length + s.away.length + s.families.filter((f) => f.agreed).length >= family.mostVillagers || !couldRaise(village, v)) return [];
-  const partners = village.at(v.place).filter((o) => o !== v && couldRaise(village, o));
+  const partners = village.near(v).filter((o) => o !== v && couldRaise(village, o));
   if (!partners.length) return [];
   const asked = s.families.filter((f) => !f.agreed && f.parents[1] === v.id && partners.some((p) => p.id === f.parents[0])).map((f) => `${village.nameOf(f.parents[0])} has asked you to raise ${f.name} together`);
   return [{ action: "raise_child", targets: partners.map((o) => o.name), hint: `ask another adult here to raise a child with you, or agree if they asked; it takes ${family.food} food between you; target = who, text = the child's name${asked.length ? `. ${asked.join(". ")}` : ""}` }];
@@ -27,7 +28,7 @@ export function options(village: Village, v: Villager): Option[] {
 
 export function perform(village: Village, v: Villager, option: Option, m: Move, does: (kind: string, text: string, data?: Record<string, unknown>) => void): string {
   const s = village.state, { family } = village.island, name = clean(m.text, 20);
-  const other = village.at(v.place).find((o) => option.targets.includes(o.name) && o.name.toLowerCase() === clean(m.target, 40).toLowerCase());
+  const other = village.near(v).find((o) => option.targets.includes(o.name) && o.name.toLowerCase() === clean(m.target, 40).toLowerCase());
   if (!other) return `I wanted to raise a child with "${clean(m.target, 40)}", but they are not here.`;
   const offer = s.families.find((f) => !f.agreed && f.parents[0] === other.id && f.parents[1] === v.id);
   if (!offer) {
@@ -36,7 +37,7 @@ export function perform(village: Village, v: Villager, option: Option, m: Move, 
     if (taken) return `I wanted to name a child ${name}, but someone already has or had that name.`;
     s.families = s.families.filter((f) => f.agreed || f.parents[0] !== v.id);
     s.families.push({ parents: [v.id, other.id], name, day: s.day });
-    village.remember(other, `${v.name} asked me to raise a child with them, called ${name}. I can agree with raise_child while we are at the same place.`);
+    village.remember(other, `${v.name} asked me to raise a child with them, called ${name}. I can agree with raise_child while we are near each other.`);
     does("family", `asked ${other.name} to raise a child together, called ${name}`, { to: other.id });
     return `I asked ${other.name} to raise a child with me, called ${name}. They can agree until day ${s.day + OFFER_LASTS}.`;
   }
@@ -70,8 +71,10 @@ export function morning(village: Village) {
   for (const f of s.families.filter((x) => x.agreed)) {
     const parents = f.parents.map((id) => s.villagers.find((v) => v.id === id)), alive = parents.filter((p) => !!p);
     const names = f.parents.map((id) => village.nameOf(id)).join(" and ");
-    const v = village.join(f.agreed!, alive[0]?.place);
-    Object.assign(v, { child: true, born: s.day, parents: [...f.parents] });
+    const v = village.join(f.agreed!, alive[0]);
+    const home = alive.find((p) => p.home !== undefined)?.home; // families live together
+    Object.assign(v, { child: true, born: s.day, parents: [...f.parents], ...(home !== undefined ? { home } : {}) });
+    if (home !== undefined) enter(village, v, s.builds.find((b) => b.id === home)!);
     v.mind.identity = `I am ${v.name}, a child of ${names}. I am still finding out who I am.`;
     // A little from each parent: what they believe, and something they remember.
     for (const p of alive) {
@@ -90,6 +93,6 @@ export function morning(village: Village) {
 export function guide(village: Village): string {
   const { family } = village.island;
   return `Families
-- Two adults at the same place can agree to raise a child: one asks, the other agrees, and ${family.food} food is set aside. The child arrives the next morning, lives with you as a villager of their own, and grows up after ${family.grownAfterDays} days. The island has room for ${family.mostVillagers}.
+- Two adults who are near each other can agree to raise a child: one asks, the other agrees, and ${family.food} food is set aside. The child arrives the next morning, is a villager of their own who shares your home, and grows up after ${family.grownAfterDays} days. The island has room for ${family.mostVillagers}.
 - Children can take part in everything except fighting, and nothing on the island can harm them.`;
 }

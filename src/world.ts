@@ -1,6 +1,11 @@
-import * as yards from "./blocks.ts";
+import { Land, type LandChange, type LandChanges, type Spot } from "../public/land.js";
+import * as blocks from "./blocks.ts";
+import * as builds from "./builds.ts";
 import * as danger from "./danger.ts";
 import * as family from "./family.ts";
+import * as gear from "./gear.ts";
+import * as ground from "./ground.ts";
+import * as homes from "./homes.ts";
 import { clean, clip } from "./text.ts";
 import { villagerId, type Config, type Island, type Place, type VillagerConfig } from "./config.ts";
 
@@ -17,7 +22,9 @@ export interface Memory { day: number; hour: number; text: string }
 export interface Link { title: string; url: string }
 export interface Villager {
   id: string; name: string; color: string; provider: string; model: string;
-  place: string; fullness: number; energy: number;
+  /** Where their feet are, and the named place closest to that. */
+  x: number; y: number; z: number; place: string;
+  fullness: number; energy: number;
   inventory: Record<string, number>;
   mind: Mind;
   recent: Memory[];
@@ -26,7 +33,11 @@ export interface Villager {
   /** Finished blocks in hand, by kind. */
   blocks?: Record<string, number>;
   health: number;
-  /** Safe inside until their next turn. */
+  /** The build where they live. */
+  home?: number;
+  /** The bed they are lying in, until their next turn. */
+  bed?: Spot;
+  /** Kept safe wherever they are, because their AI service is down. */
   sheltered?: boolean;
   /** Share of harm that reaches them this round, after fighting from a distance. */
   cover?: number;
@@ -36,21 +47,25 @@ export interface Villager {
   parents?: string[];
   stats: Record<string, number>;
 }
-export interface Building { id: number; type: string; name: string; place: string; founder: string; builders: string[]; missing: Record<string, number>; done: boolean }
+/** Things lying on the ground. */
+export interface Pile { x: number; y: number; z: number; place: string; things: Record<string, number> }
+/** One step of what happened on the island, for the browser to play back: what, who, and the details. */
+export type Act = [string, string | null, ...unknown[]];
 export interface Custom { id: number; text: string; by: string; day: number; supporters: string[]; opponents: string[]; status: "proposed" | "adopted" | "rejected" }
 export interface WorldState {
   day: number; round: number; next: number; seq: number;
-  villagers: Villager[]; buildings: Building[]; customs: Custom[];
+  villagers: Villager[]; customs: Custom[];
   /** Villagers who are not here now (no longer in the config, or their provider has no key). Kept so they can return. */
   away: Villager[];
-  stock: Record<string, number>;
-  /** Building yards that have been used, by place. */
-  yards: Record<string, yards.Yard>;
+  /** Everything that has changed in the land since the beginning. */
+  land: LandChanges;
+  builds: builds.Build[];
+  /** Fish in the waters around the island. */
+  fish: number;
   creatures: danger.Creature[];
   graves: danger.Grave[];
   families: family.Family[];
-  /** Things lying on the ground, by place. */
-  piles: Record<string, Record<string, number>>;
+  piles: Pile[];
 }
 export interface Option { action: string; targets: string[]; hint: string }
 export interface Move { thought: string; say: string; action: string; target: string; text: string }
@@ -70,12 +85,12 @@ export interface Beyond {
 }
 
 export const ACTIONS = [
-  "go", "gather", "eat", "rest", "give", "build", "place_blocks", "use_switch", "take_from_chest", "put_in_chest", "write_letter", "propose_custom", "support_custom", "oppose_custom",
+  "go", "gather", "eat", "cook", "rest", "give", "craft", "claim_home", "build", "place_blocks", "use_switch", "take_from_chest", "put_in_chest", "write_letter", "propose_custom", "support_custom", "oppose_custom",
   "answer_bottle", "publish", "read_news", "look_up", "check_weather", "read_page",
-  "attack", "shelter", "craft", "heal", "pick_up", "raise_child", "wait",
+  "attack", "shelter", "heal", "pick_up", "raise_child", "wait",
 ] as const;
 const BLOCK_ACTIONS = ["place_blocks", "use_switch", "take_from_chest", "put_in_chest"];
-const DANGER_ACTIONS = ["attack", "shelter", "craft", "heal", "raise_child"];
+const DANGER_ACTIONS = ["attack", "shelter", "heal", "raise_child"];
 
 const RECENT_LIMIT = 24;
 export const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
@@ -89,6 +104,9 @@ export class Village {
   emit: Emit;
   /** Replaced in tests, so chance can be repeated. */
   random: () => number = Math.random;
+  readonly land: Land;
+  private acts: Act[] = [];
+  private shown: number;
   private beyond: Beyond;
 
   constructor(config: Config, island: Island, saved: WorldState | null, emit: Emit, beyond: Beyond) {
@@ -97,40 +115,110 @@ export class Village {
     this.emit = emit;
     this.beyond = beyond;
     this.state = saved ?? {
-      day: 1, round: 0, next: 0, seq: 0, villagers: [], away: [], buildings: [], customs: [], yards: {}, creatures: [], graves: [], families: [], piles: {},
-      stock: Object.fromEntries(Object.entries(island.resources).map(([k, r]) => [k, r.max])),
+      day: 1, round: 0, next: 0, seq: 0, villagers: [], away: [], customs: [], creatures: [], graves: [], families: [], piles: [],
+      land: { version: 0, gone: {}, picked: {}, dug: {} }, builds: [], fish: island.resources.fish!.max!,
     };
-    // Worlds saved by earlier versions lack the newer parts.
     const s = this.state;
-    s.yards ??= {}; s.creatures ??= []; s.graves ??= []; s.families ??= []; s.piles ??= {};
-    for (const v of [...s.villagers, ...s.away]) v.health ??= 100;
+    this.land = new Land(island, s.land);
+    if (saved) for (const b of s.builds) { this.land.addSite(b); builds.lay(this, b); }
+    else builds.founding(this);
+    this.acts = [];
+    this.shown = s.land.version;
     if (!config.danger) s.creatures = [];
     // New villagers join, missing ones go away with their lives intact, and the rest carry on.
-    const known = [...this.state.villagers, ...this.state.away];
-    this.state.villagers = config.villagers.map((c) => {
-      const id = villagerId(c.name);
-      const old = known.find((v) => v.id === id);
-      const fixed = { id, name: c.name, color: c.color, provider: c.provider, model: c.model };
-      return old ? { ...old, ...fixed, place: this.place(old.place) ? old.place : island.places[0]!.id } : this.newcomer(c);
-    });
-    this.state.away = known.filter((v) => !this.state.villagers.some((x) => x.id === v.id));
-    if (this.state.next >= this.state.villagers.length) this.state.next = 0;
+    const known = [...s.villagers, ...s.away];
+    s.villagers = [];
+    for (const c of config.villagers) {
+      const id = villagerId(c.name), old = known.find((v) => v.id === id);
+      s.villagers.push(old ? { ...old, id, name: c.name, color: c.color, provider: c.provider, model: c.model } : this.newcomer(c));
+    }
+    s.away = known.filter((v) => !s.villagers.some((x) => x.id === v.id));
+    if (s.next >= s.villagers.length) s.next = 0;
   }
 
-  private newcomer(c: VillagerConfig): Villager {
+  private newcomer(c: VillagerConfig, near: { x: number; z: number } = this.island.places[0]!): Villager {
+    const [x, y, z] = this.freeSpot(near);
     return {
       id: villagerId(c.name), name: c.name, color: c.color, provider: c.provider, model: c.model,
-      place: this.island.places[0]!.id, fullness: 80, energy: 100, health: 100, inventory: {}, links: [], recent: [], stats: {},
+      x, y, z, place: this.nearest({ x, z }).id, fullness: 80, energy: 100, health: 100, inventory: {}, links: [], recent: [], stats: {},
       mind: { mood: "new here", identity: c.startingIdentity ?? "I have just arrived on this island. I do not know yet who I will be here.", beliefs: [], goals: [], relationships: {}, memories: [], diary: "" },
     };
   }
   /** Adds someone to a village that is already running. */
-  join(c: VillagerConfig, place?: string): Villager {
-    const v = this.newcomer(c);
-    if (place) v.place = place;
+  join(c: VillagerConfig, near?: { x: number; z: number }): Villager {
+    const v = this.newcomer(c, near);
     this.state.villagers.push(v);
     this.beyond.joined(c);
     return v;
+  }
+
+  // Where things are
+
+  /** The named place closest to a point. */
+  nearest(p: { x: number; z: number }): Place {
+    return this.island.places.reduce((a, b) => (Math.hypot(b.x - p.x, b.z - p.z) < Math.hypot(a.x - p.x, a.z - p.z) ? b : a));
+  }
+  /** Says where something is, in words: "at the Harbour" or "30 steps north of the Harbour". */
+  whereIs(p: { x: number; z: number; w?: number; d?: number }): string {
+    const at = { x: p.x + (p.w ?? 0) / 2, z: p.z + (p.d ?? 0) / 2 }, n = this.nearest(at), dx = at.x - n.x, dz = at.z - n.z, far = Math.hypot(dx, dz);
+    if (far <= 16) return `at the ${n.name}`;
+    return `${Math.round(far)} steps ${Math.abs(dz) > Math.abs(dx) ? (dz < 0 ? "north" : "south") : dx < 0 ? "west" : "east"} of the ${n.name}`;
+  }
+  buildAt(x: number, z: number): builds.Build | undefined { return this.land.siteAt.get(x + this.land.S * z) as builds.Build | undefined; }
+  done(b: builds.Build) { return !Object.keys(b.missing).length; }
+  /** Everyone within earshot, themselves included. */
+  near(p: { x: number; z: number }): Villager[] { return this.state.villagers.filter((v) => Math.hypot(v.x - p.x, v.z - p.z) <= this.island.hearing); }
+  /** Builds close by, nearest first. */
+  nearBuilds(p: { x: number; z: number }): builds.Build[] {
+    return this.state.builds.filter((b) => builds.boxGap(b, p.x, p.z) <= this.island.hearing).sort((a, b) => builds.boxGap(a, p.x, p.z) - builds.boxGap(b, p.x, p.z));
+  }
+  taken(x: number, y: number, z: number, but?: Villager) { return this.state.villagers.some((v) => v !== but && v.x === x && v.z === z && v.y === y); }
+  /** The closest spot in the open where someone can stand. */
+  freeSpot(p: { x: number; z: number }): Spot {
+    for (let r = 0; r < 60; r++) for (let i = -r; i <= r; i++) for (let j = -r; j <= r; j++) {
+      if (Math.max(Math.abs(i), Math.abs(j)) !== r) continue;
+      const x = p.x + i, z = p.z + j, y = this.land.siteAt.has(x + this.land.S * z) ? -1 : this.land.ground(x, z);
+      if (y > 0 && !this.taken(x, y, z)) return [x, y, z];
+    }
+    const h = this.island.places[0]!;
+    return [h.x, this.land.ground(h.x, h.z), h.z];
+  }
+
+  // Changing the land, and showing it
+
+  play(...a: Act) { this.acts.push(a); }
+  changed() { this.state.land.version++; }
+  change(c: LandChange, who: string | null) { this.land.apply(c); this.play(c[0], who, ...c.slice(1)); this.changed(); }
+  /** Everything that happened since this was last called. */
+  takeActs(): { from: number; to: number; acts: Act[] } | null {
+    const from = this.shown, to = this.state.land.version, acts = this.acts;
+    this.acts = [];
+    this.shown = to;
+    return acts.length || from !== to ? { from, to, acts } : null;
+  }
+  private moveTo(v: Villager, way: Spot[]) {
+    this.play("walk", v.id, way.flat());
+    [v.x, v.y, v.z] = way.at(-1)!;
+    v.place = this.nearest(v).id;
+  }
+  /** Walks to the nearest spot where `goal` holds. Returns false, without moving, when there is no way there. */
+  walk(v: Villager, goal: (x: number, y: number, z: number) => boolean, toward: { x: number; z: number } | null = null, max = Infinity): boolean {
+    const way = this.land.route([v.x, v.y, v.z], (x, y, z) => goal(x, y, z) && !this.taken(x, y, z, v), toward, { max });
+    if (way && way.length > 1) this.moveTo(v, way);
+    return !!way;
+  }
+  /** Walks up to someone or something. */
+  walkUpTo(v: Villager, p: { x: number; y: number; z: number }, far = 1): boolean {
+    return this.walk(v, (x, y, z) => Math.abs(x - p.x) + Math.abs(z - p.z) <= far && Math.abs(y - p.y) <= 2, p, this.island.reach * 2);
+  }
+  /** Moves anyone who no longer has ground under their feet, or stands where a wall has gone up. */
+  makeRoom() {
+    for (const v of this.state.villagers) {
+      if (this.land.stand(v.x, v.y, v.z)) continue;
+      let to: Spot | null = null;
+      for (let k = 1; k <= 4 && !to; k++) for (const y of [v.y - k, v.y + k]) if (!to && this.land.stand(v.x, y, v.z) && !this.taken(v.x, y, v.z, v)) to = [v.x, y, v.z];
+      this.moveTo(v, [[v.x, v.y, v.z], to ?? this.freeSpot(v)]);
+    }
   }
 
   /** Turns in a day, with those after dark. */
@@ -145,70 +233,66 @@ export class Village {
   place(id: string): Place { return this.island.places.find((p) => p.id === id)!; }
   villager(id: string): Villager { return this.state.villagers.find((v) => v.id === id)!; }
   nameOf(id: string): string { return [...this.state.villagers, ...this.state.away, ...this.state.graves].find((v) => v.id === id)?.name ?? id; }
-  at(place: string): Villager[] { return this.state.villagers.filter((v) => v.place === place); }
-  private has(v: Villager, feature: string) { return !!this.place(v.place).has?.includes(feature); }
+  private has(v: Villager, feature: string) { const p = this.place(v.place); return !!p.has?.includes(feature) && Math.hypot(p.x - v.x, p.z - v.z) <= 16; }
   count(v: Villager, stat: string, n = 1) { v.stats[stat] = (v.stats[stat] ?? 0) + n; }
   carried(v: Villager) { return Object.values(v.inventory).reduce((a, b) => a + b, 0); }
 
   /** How much fullness one piece gives, or 0 for things that are not food. */
-  foodValue(item: string): number { return this.island.resources[item]?.food ?? this.island.danger.materials[item]?.food ?? 0; }
+  foodValue(item: string): number { return this.island.meals[item]?.food ?? this.island.resources[item]?.food ?? this.island.danger.materials[item]?.food ?? 0; }
   /** Leaves things on the ground for whoever comes by. */
-  drop(place: string, things: Record<string, number>) {
-    const pile = (this.state.piles[place] ??= {});
-    for (const [k, n] of Object.entries(things)) if (n > 0) pile[k] = (pile[k] ?? 0) + n;
+  drop(at: { x: number; y: number; z: number }, things: Record<string, number>) {
+    if (!Object.values(things).some((n) => n > 0)) return;
+    let pile = this.state.piles.find((p) => Math.hypot(p.x - at.x, p.z - at.z) < 3 && Math.abs(p.y - at.y) < 2);
+    if (!pile) this.state.piles.push((pile = { x: at.x, y: at.y, z: at.z, place: this.nearest(at).id, things: {} }));
+    for (const [k, n] of Object.entries(things)) if (n > 0) pile.things[k] = (pile.things[k] ?? 0) + n;
   }
   /** Actions that exist in this world at all. */
   get actions(): string[] {
-    return ACTIONS.filter((a) => (this.hasBlocks || !BLOCK_ACTIONS.includes(a)) && (this.config.danger || !DANGER_ACTIONS.includes(a)) && (a !== "build" || this.config.building !== "blocks") && (a !== "pick_up" || this.config.danger || Object.keys(this.state.piles).length > 0));
+    return ACTIONS.filter((a) => (this.hasBlocks || !BLOCK_ACTIONS.includes(a)) && (this.config.danger || !DANGER_ACTIONS.includes(a)) && (a !== "build" || this.config.building !== "blocks") && (a !== "pick_up" || this.config.danger || this.state.piles.length > 0));
   }
 
   remember(v: Villager, text: string) {
     v.recent.push({ day: this.state.day, hour: this.hour, text });
     if (v.recent.length > RECENT_LIMIT) v.recent.splice(0, v.recent.length - RECENT_LIMIT);
   }
-  /** Whether this world has blocks: to build with now, or left standing from before. */
-  get hasBlocks() { return this.config.building !== "buildings" || Object.keys(this.state.yards).length > 0; }
-  yard(place: string): yards.Yard | null { return this.state.yards[place] ?? null; }
+  /** Whether villagers here design things in blocks, or did so before. */
+  get hasBlocks() { return this.config.building !== "buildings" || this.state.builds.some((b) => !b.type && !b.landmark); }
   private others(v: Villager) { return this.state.villagers.filter((o) => o.id !== v.id); }
 
   /** Everything this villager could do right now, with valid targets. */
   options(v: Villager): Option[] {
     const out: Option[] = [];
     const add = (action: string, hint: string, targets: string[] = []) => out.push({ action, targets, hint });
-    const here = this.place(v.place);
-    add("go", "walk to another place", this.island.places.filter((p) => p.id !== v.place).map((p) => p.name));
-    const res = here.resource;
-    if (res && (this.state.stock[res] ?? 0) > 0 && v.energy >= 10 && (v.fullness > 0 || this.island.resources[res]?.food) && this.carried(v) < this.island.carryLimit) add("gather", `gather ${res} here`);
+    const near = this.near(v).filter((o) => o !== v), here = this.nearBuilds(v), rules = this.island.blocks;
+    const known = this.state.builds.filter((b) => !b.landmark).sort((a, b) => Number(b.id === v.home) - Number(a.id === v.home) || builds.boxGap(a, v.x, v.z) - builds.boxGap(b, v.x, v.z)).slice(0, 12);
+    add("go", "walk to a place, a building or a person, however far", [...this.island.places.map((p) => p.name), ...known.map((b) => b.name), ...this.others(v).map((o) => o.name)]);
+    if (v.energy >= 10 && this.carried(v) < this.island.carryLimit) {
+      const { can, cannot } = ground.gatherable(this, v);
+      if (can.length) add("gather", `walk to the nearest and work; target = what${cannot.length ? `. Also near, but not possible now: ${cannot.join(", ")}` : ""}`, can);
+    }
     const foods = Object.keys(v.inventory).filter((k) => this.foodValue(k));
     if (foods.length) add("eat", "eat something you carry", foods);
-    add("rest", "recover energy");
-    const present = this.others(v).filter((o) => o.place === v.place);
-    if (present.length && this.carried(v)) add("give", `give things away; target = who, text = what and how many (you carry ${listItems(v.inventory)})`, present.map((o) => o.name));
+    out.push(...homes.options(this, v));
+    if (near.length && this.carried(v)) add("give", `give things away; target = who, text = what and how many (you carry ${listItems(v.inventory)})`, near.map((o) => o.name));
+    out.push(...gear.options(this, v));
     const canWork = v.energy >= 10 && v.fullness > 0;
     if (canWork && this.config.building !== "blocks") {
-      const site = this.state.buildings.find((b) => b.place === v.place && !b.done);
-      if (site) {
-        if (Object.keys(site.missing).some((k) => v.inventory[k])) add("build", `add what you carry to the unfinished ${site.type} "${site.name}"`, [site.name]);
-      } else {
-        const startable = Object.entries(this.island.buildings).filter(([, r]) => Object.keys(r.needs).some((k) => v.inventory[k]));
-        if (startable.length) add("build", "start a building here with what you carry (others can add the rest); target = type, text = the name you give it", startable.map(([k]) => k));
-      }
+      const open = here.filter((b) => Object.keys(b.missing).some((k) => v.inventory[k]));
+      const start = Object.entries(this.island.buildings).filter(([, r]) => Object.keys(r.needs).some((k) => v.inventory[k]) && (!r.afloat || ground.survey(this, v).fish)).map(([k]) => k);
+      if (open.length || start.length) add("build", `${open.length ? `add what you carry to ${open.map((b) => `"${b.name}" (needs ${listItems(b.missing)})`).join(" or ")}, or ` : ""}start a new building on free ground near you (others can add the rest); target = ${open.length ? "its name, or " : ""}the type to start, text = the name you give a new one`, [...open.map((b) => b.name), ...start]);
     }
     if (this.config.danger) out.push(...danger.options(this, v), ...family.options(this, v));
-    const pile = Object.keys(this.state.piles[v.place] ?? {});
-    if (pile.length && this.carried(v) < this.island.carryLimit) add("pick_up", "pick up something from the ground", pile);
-    const yard = this.yard(v.place), rules = this.island.blocks;
+    const lying = [...new Set(this.pilesNear(v).flatMap((p) => Object.keys(p.things)))];
+    if (lying.length && this.carried(v) < this.island.carryLimit) add("pick_up", "pick up something from the ground", lying);
     if (canWork && this.config.building !== "buildings") {
       const able = Object.keys(v.blocks ?? {}).length || Object.values(rules.kinds).some((k) => Object.entries(k.needs).every(([m, n]) => (v.inventory[m] ?? 0) >= n));
-      if (able || (yard && Object.keys(yard.blocks).length)) add("place_blocks", `build, change or remove blocks in the yard here${able ? "" : " (you carry nothing to make blocks from, so you can only remove)"}; target = a name for what you are making, text = the design`);
+      const change = here.filter((b) => !b.landmark && !b.afloat && this.done(b)).map((b) => b.name);
+      if (able || change.length) add("place_blocks", `build your own design on free ground near you${change.length ? `, or change or remove blocks of something here (${change.join(", ")})` : ""}${able ? "" : "; you carry nothing to make blocks from, so you can only remove"}; target = the name of what you are making or changing, text = the design`);
     }
-    if (yard) {
-      const hands = yards.usable(yard, rules);
-      if (hands.length) add("use_switch", "flip a switch or press a button here; target = its position", hands.map((s) => s.at));
-      const stored = Object.keys(yard.store).filter((k) => yard.store[k]);
-      if (stored.length && this.carried(v) < this.island.carryLimit) add("take_from_chest", "take things from the chests here; target = what, text = how many", stored);
-      if (this.carried(v) && yards.held(yard) < yards.chestRoom(yard, rules)) add("put_in_chest", "put things in the chests here for anyone to use; target = what, text = how many", Object.keys(v.inventory));
-    }
+    const hands = this.switches(v), stored = [...new Set(this.chests(v).flatMap((b) => Object.keys(b.store)))];
+    if (hands.length) add("use_switch", "flip a switch or press a button here; target = as listed", hands.map((h) => h.name));
+    if (stored.length && this.carried(v) < this.island.carryLimit) add("take_from_chest", "take things from the chests here; target = what, text = how many", stored);
+    if (this.carried(v) && this.chests(v).some((b) => blocks.held(b) < blocks.chestRoom(b, rules))) add("put_in_chest", "put things in the chests here, where anyone can use them; target = what, text = how many", Object.keys(v.inventory));
     add("write_letter", "send a private letter to anyone; target = who, text = the letter", this.others(v).map((o) => o.name));
     add("propose_custom", "propose a custom for the whole village; text = the custom");
     const open = this.state.customs.filter((c) => c.status === "proposed" && !c.supporters.includes(v.id) && !c.opponents.includes(v.id));
@@ -231,103 +315,79 @@ export class Village {
     return out;
   }
 
+  private pilesNear(v: Villager) { return this.state.piles.filter((p) => Math.hypot(p.x - v.x, p.z - v.z) <= this.island.hearing); }
+  private chests(v: Villager) { return this.nearBuilds(v).filter((b) => blocks.chestRoom(b, this.island.blocks) > 0).sort((a, b) => Number(b.id === v.home) - Number(a.id === v.home)); }
+  private switches(v: Villager) {
+    return this.nearBuilds(v).flatMap((b) => blocks.usable(b, this.island.blocks).map((s) => ({ ...s, build: b, name: `${s.at} of ${b.name}` })));
+  }
+
   /** Carries out one villager's turn. Whatever happened, or why it could not, goes into their memory. */
   async act(v: Villager, m: Move): Promise<void> {
     const say = clean(m.say, 400);
-    const from = v.place;
     if (say) {
-      this.emit({ kind: "say", actor: v.id, place: from, text: say });
+      this.emit({ kind: "say", actor: v.id, place: v.place, text: say });
       this.count(v, "said");
-      const listeners = this.at(from).filter((o) => o.id !== v.id);
+      const listeners = this.near(v).filter((o) => o !== v);
       for (const o of listeners) this.remember(o, `${v.name} said: "${say}"`);
       this.remember(v, listeners.length ? `I said to ${listeners.map((o) => o.name).join(", ")}: "${say}"` : `I said aloud, with nobody around: "${say}"`);
     }
     v.sheltered = false;
-    v.cover = undefined;
+    v.cover = v.bed = undefined;
     const note = await this.perform(v, m);
     if (note) this.remember(v, note);
     v.energy = clamp(v.energy - 2, 0, 100);
     v.fullness = clamp(v.fullness - this.island.hungerPerTurn, 0, 100);
-    this.runYards();
+    this.runBuilds();
   }
 
-  /** Lets the electricity in every yard run for one turn. */
-  runYards() {
-    for (const [id, yard] of Object.entries(this.state.yards)) {
-      const rang = yards.run(yard, this.island.blocks, { hour: this.hour, present: this.at(id).length });
+  /** Lets the electricity in every build run for one turn. */
+  runBuilds() {
+    const rules = this.island.blocks;
+    for (const b of this.state.builds) {
+      const before = [...blocks.openDoors(b, rules)].join();
+      const rang = blocks.run(b, rules, { hour: this.hour, present: this.state.villagers.filter((v) => builds.boxGap(b, v.x, v.z) <= 1).length });
+      if (before !== [...blocks.openDoors(b, rules)].join()) builds.lay(this, b);
       // A bell that rings turn after turn is only news the first time.
-      if (rang.length && !yard.ringing) {
+      if (rang.length && !b.ringing) {
         const words = [...new Set(rang.filter(Boolean))].join(" ");
-        const text = `The bell at the ${this.place(id).name} rang${words ? `: "${words}"` : "."}`;
-        this.emit({ kind: "bell", actor: null, place: id, text });
+        const text = `The bell of "${b.name}" rang${words ? `: "${words}"` : "."}`;
+        this.emit({ kind: "bell", actor: null, place: this.nearest(b).id, text });
         for (const o of this.state.villagers) this.remember(o, text);
       }
-      yard.ringing = rang.length > 0;
+      b.ringing = rang.length > 0;
     }
-  }
-  /** Machines that have power do their work once a round. */
-  private work() {
-    for (const [id, yard] of Object.entries(this.state.yards)) {
-      const res = this.place(id)?.resource, rules = this.island.blocks;
-      if (!res) continue;
-      const grown = yards.working(yard, rules, "grow").count;
-      this.state.stock[res] = clamp(this.state.stock[res]! + grown, 0, this.island.resources[res]!.max);
-      const n = Math.min(yards.working(yard, rules, "harvest").count, this.state.stock[res]!, yards.chestRoom(yard, rules) - yards.held(yard));
-      if (n < 1) continue;
-      this.state.stock[res]! -= n;
-      yard.store[res] = (yard.store[res] ?? 0) + n;
-      yard.made[res] = (yard.made[res] ?? 0) + n;
-    }
+    this.makeRoom();
   }
 
   private async perform(v: Villager, m: Move): Promise<string> {
     const target = clean(m.target, 120);
-    const here = this.place(v.place);
-    const person = () => this.others(v).find((o) => same(o.name, target));
+    const rules = this.island.blocks, person = () => this.others(v).find((o) => same(o.name, target));
     const does = (kind: string, text: string, data?: Record<string, unknown>) => this.emit({ kind, actor: v.id, place: v.place, text, ...(data ? { data } : {}) });
     const option = this.options(v).find((o) => o.action === m.action);
     if (!option) return ACTIONS.includes(m.action as any) ? `I wanted to ${m.action.replaceAll("_", " ")}, but that is not possible here right now.` : "";
 
     switch (option.action) {
-      case "go": {
-        const p = this.island.places.find((x) => same(x.name, target) || same(x.id, target));
-        if (!p) return `I wanted to walk to "${target}", but there is no such place.`;
-        if (p.id === v.place) return `I was already at the ${p.name}.`;
-        v.place = p.id;
-        does("go", `walked to the ${p.name}`, { from: here.id });
-        const met = this.at(p.id).filter((o) => o.id !== v.id);
-        for (const o of met) this.remember(o, `${v.name} arrived at the ${p.name}.`);
-        return `I walked to the ${p.name}${met.length ? ` and found ${met.map((o) => o.name).join(", ")} there` : ""}.`;
-      }
+      case "go": return this.go(v, target, does);
       case "gather": {
-        const res = here.resource!;
-        const n = Math.min(v.child ? 1 : this.island.gatherAmount, this.state.stock[res]!, this.island.carryLimit - this.carried(v));
-        this.state.stock[res]! -= n;
-        v.inventory[res] = (v.inventory[res] ?? 0) + n;
-        v.energy = clamp(v.energy - 10, 0, 100);
-        this.count(v, "gathered", n);
-        does("gather", `gathered ${n} ${res}`);
-        return `I gathered ${n} ${res} at the ${here.name}.`;
+        const res = option.targets.find((x) => same(x, target)) ?? option.targets.find((x) => new RegExp(`\\b${x}\\b`, "i").test(`${target} ${m.text}`)) ?? (target ? null : option.targets[0]!);
+        return res ? ground.gather(this, v, res, does) : `I wanted to gather "${target}", but there is none within reach here.`;
       }
+      case "rest": case "cook": case "claim_home": return homes.perform(this, v, option, m, does);
+      case "craft": return gear.craft(this, v, option, m, does);
       case "eat": {
         const food = option.targets.find((f) => same(f, target)) ?? option.targets[0]!;
         this.take(v, food, 1);
+        this.play("do", v.id, "eat");
         v.fullness = clamp(v.fullness + this.foodValue(food), 0, 100);
         does("eat", `ate some ${food}`);
         return `I ate some ${food}.`;
       }
-      case "rest": {
-        const bonus = Math.max(0, ...this.state.buildings.filter((b) => b.done && b.place === v.place).map((b) => this.island.buildings[b.type]?.restBonus ?? 0));
-        const yard = this.yard(v.place), warmth = yard ? yards.working(yard, this.island.blocks, "heat").kind?.restBonus ?? 0 : 0;
-        v.energy = clamp(v.energy + 25 + Math.max(bonus, warmth), 0, 100);
-        does("rest", "rested a while");
-        return `I rested at the ${here.name}.`;
-      }
       case "give": {
         const o = person();
-        if (!o || o.place !== v.place) return `I wanted to give something to "${target}", but they are not here.`;
+        if (!o || !this.near(v).includes(o)) return `I wanted to give something to "${target}", but they are not here.`;
         const wanted = Object.keys(v.inventory).filter((k) => new RegExp(`\\b${k}\\b`, "i").test(m.text));
         if (!wanted.length) return "I wanted to give something away, but did not have what I had in mind.";
+        this.walkUpTo(v, o);
         const given: Record<string, number> = {};
         for (const k of wanted) {
           const asked = Number(new RegExp(`(\\d+)\\s*(?:x\\s*)?${k}`, "i").exec(m.text)?.[1] ?? 1);
@@ -344,50 +404,56 @@ export class Village {
         this.remember(o, `${v.name} gave me ${what}.`);
         return `I gave ${what} to ${o.name}.`;
       }
-      case "build": return this.build(v, target, clean(m.text, 60), does);
-      case "attack": case "shelter": case "craft": case "heal": return danger.perform(this, v, option, m, does);
+      case "build": return builds.build(this, v, target, clean(m.text, 40), does);
+      case "attack": case "shelter": case "heal": return danger.perform(this, v, option, m, does);
       case "raise_child": return family.perform(this, v, option, m, does);
       case "pick_up": {
-        const pile = this.state.piles[v.place]!, item = option.targets.find((x) => same(x, target)) ?? option.targets[0]!;
-        const n = Math.min(pile[item]!, this.island.carryLimit - this.carried(v));
-        pile[item]! -= n;
-        if (!pile[item]) delete pile[item];
-        if (!Object.keys(pile).length) delete this.state.piles[v.place];
+        const item = option.targets.find((x) => same(x, target)) ?? option.targets[0]!, pile = this.pilesNear(v).find((p) => p.things[item])!;
+        this.walkUpTo(v, pile);
+        const n = Math.min(pile.things[item]!, this.island.carryLimit - this.carried(v));
+        pile.things[item]! -= n;
+        if (!pile.things[item]) delete pile.things[item];
+        if (!Object.keys(pile.things).length) this.state.piles.splice(this.state.piles.indexOf(pile), 1);
         v.inventory[item] = (v.inventory[item] ?? 0) + n;
         does("gather", `picked up ${n} ${item}`);
-        return `I picked up ${n} ${item} at the ${here.name}.`;
+        return `I picked up ${n} ${item} ${this.whereIs(v)}.`;
       }
       case "place_blocks": {
         // Small models sometimes write the design where the name belongs.
         const isDesign = (s: string) => /\d\s*,\s*\d+\s*,\s*\d/.test(s);
         const misplaced = isDesign(m.target);
-        return this.placeBlocks(v, misplaced ? "" : clean(m.target, 40), misplaced && !isDesign(m.text) ? m.target : m.text, does);
+        return builds.placeBlocks(this, v, misplaced ? "" : clean(m.target, 40), misplaced && !isDesign(m.text) ? m.target : m.text, does);
       }
       case "use_switch": {
-        const at = target.replace(/[()\s]/g, ""), yard = this.yard(v.place)!;
-        const s = yards.usable(yard, this.island.blocks).find((x) => x.at === at);
+        const all = this.switches(v), at = /\d+\s*,\s*\d+\s*,\s*\d+/.exec(target)?.[0].replace(/\s/g, "");
+        const s = all.find((x) => same(x.name, target)) ?? all.find((x) => x.at === at);
         if (!s) return `I wanted to use a switch at "${target}", but there is none.`;
-        const now = (yard.memory[at] ??= { on: false });
+        this.walkUpTo(v, this.spotOf(s.build, s.at));
+        const now = (s.build.memory[s.at] ??= { on: false });
         now.on = s.part === "button" || !now.on;
-        const what = s.part === "button" ? `pressed the button at ${at}` : `turned the switch at ${at} ${now.on ? "on" : "off"}`;
+        const what = s.part === "button" ? `pressed the button of "${s.build.name}"` : `turned the switch of "${s.build.name}" ${now.on ? "on" : "off"}`;
+        this.play("do", v.id, "use");
         does("switch", what);
-        return `I ${what} at the ${here.name}.`;
+        return `I ${what}.`;
       }
       case "take_from_chest":
       case "put_in_chest": {
-        const yard = this.yard(v.place)!, taking = option.action === "take_from_chest";
+        const taking = option.action === "take_from_chest";
         const item = option.targets.find((x) => same(x, target)) ?? option.targets.find((x) => new RegExp(`\\b${x}\\b`, "i").test(`${target} ${m.text}`));
         if (!item) return `I looked for "${target}" to ${taking ? "take from" : "put in"} the chest, but there was none.`;
-        const [from, to] = taking ? [yard.store, v.inventory] : [v.inventory, yard.store];
-        const room = taking ? this.island.carryLimit - this.carried(v) : yards.chestRoom(yard, this.island.blocks) - yards.held(yard);
+        const b = this.chests(v).find((x) => (taking ? x.store[item] : blocks.held(x) < blocks.chestRoom(x, rules)))!;
+        this.walkUpTo(v, this.spotOf(b, blocks.partsAt(b, rules, "chest")[0]!));
+        const [from, to] = taking ? [b.store, v.inventory] : [v.inventory, b.store];
+        const room = taking ? this.island.carryLimit - this.carried(v) : blocks.chestRoom(b, rules) - blocks.held(b);
         const n = Math.min(from[item]!, room, Math.max(1, Number(/\d+/.exec(`${m.text} ${target}`)?.[0] ?? this.island.gatherAmount)));
         from[item]! -= n;
         if (!from[item]) delete from[item];
         to[item] = (to[item] ?? 0) + n;
-        const what = taking ? `took ${n} ${item} from the chests` : `put ${n} ${item} in the chests`;
+        const what = taking ? `took ${n} ${item} from the chest of "${b.name}"` : `put ${n} ${item} in the chest of "${b.name}"`;
+        this.play("do", v.id, "use");
         does("chest", what);
-        for (const o of this.at(v.place)) if (o !== v) this.remember(o, `${v.name} ${what} at the ${here.name}.`);
-        return `I ${what} at the ${here.name}.`;
+        for (const o of this.near(v)) if (o !== v) this.remember(o, `${v.name} ${what}.`);
+        return `I ${what}.`;
       }
       case "write_letter": {
         const o = person();
@@ -472,58 +538,30 @@ export class Village {
     if (v.inventory[item]! <= 0) delete v.inventory[item];
   }
 
-  private build(v: Villager, target: string, name: string, does: (k: string, t: string, d?: Record<string, unknown>) => void): string {
-    const here = this.place(v.place);
-    let b = this.state.buildings.find((x) => x.place === v.place && !x.done);
-    if (!b) {
-      const type = Object.keys(this.island.buildings).find((t) => same(t, target));
-      if (!type) return `I wanted to build "${target}", but nobody here knows how.`;
-      const recipe = this.island.buildings[type]!;
-      if (!Object.keys(recipe.needs).some((k) => v.inventory[k])) return `I had nothing useful for a ${type}; it takes ${listItems(recipe.needs)}.`;
-      b = { id: ++this.state.seq, type, name: name || `${v.name}'s ${type}`, place: v.place, founder: v.id, builders: [], missing: { ...recipe.needs }, done: false };
-      this.state.buildings.push(b);
-      does("build", `started a ${type} called "${b.name}"`, { building: b.id });
-    }
-    const added: Record<string, number> = {};
-    for (const k of Object.keys(b.missing)) {
-      const n = Math.min(v.inventory[k] ?? 0, b.missing[k]!);
-      if (n < 1) continue;
-      this.take(v, k, n);
-      added[k] = n;
-      b.missing[k]! -= n;
-      if (b.missing[k] === 0) delete b.missing[k];
-    }
-    if (!b.builders.includes(v.id)) b.builders.push(v.id);
-    v.energy = clamp(v.energy - 10, 0, 100);
-    this.count(v, "built", Object.values(added).reduce((a, n) => a + n, 0));
-    does("build", `added ${listItems(added)} to "${b.name}"`, { building: b.id });
-    if (Object.keys(b.missing).length === 0) {
-      b.done = true;
-      const who = b.builders.map((id) => this.nameOf(id)).join(", ");
-      this.emit({ kind: "built", actor: null, place: b.place, text: `The ${b.type} "${b.name}" is finished, built by ${who}.`, data: { building: b.id } });
-      for (const o of this.others(v)) this.remember(o, `The ${b.type} "${b.name}" at the ${here.name} was finished by ${who}.`);
-      return `With ${listItems(added)} I finished the ${b.type} "${b.name}".`;
-    }
-    return `I added ${listItems(added)} to the ${b.type} "${b.name}". It still needs ${listItems(b.missing)}.`;
-  }
+  spotOf(b: builds.Build, at: string) { const [x, y, z] = builds.cellOf(b, at); return { x, y, z }; }
 
-  private placeBlocks(v: Villager, name: string, design: string, does: (k: string, t: string, d?: Record<string, unknown>) => void): string {
-    const here = this.place(v.place), rules = this.island.blocks;
-    const yard = this.yard(v.place) ?? yards.newYard();
-    const hand = (v.blocks ??= {});
-    const r = yards.build(yard, rules, design, hand, v.inventory);
-    const trouble = r.problems.length ? ` Problems: ${r.problems.slice(0, 6).join(" ")}${r.problems.length > 6 ? ` And ${r.problems.length - 6} more.` : ""}` : "";
-    const placed = yards.counts(r.placed), removed = yards.counts(r.removed);
-    if (!placed && !removed) return `I changed nothing in the yard at the ${here.name}.${trouble || " The design held no new blocks."}`;
-    this.state.yards[v.place] = yard;
-    v.energy = clamp(v.energy - 10, 0, 100);
-    const work = r.touched.length ? yards.nameWork(yard, r.touched, name, v, this.state.day) : "";
-    this.count(v, "blocks", r.touched.length);
-    this.count(v, "removed", Object.values(r.removed).reduce((a, n) => a + n, 0));
-    const what = [placed && `placed ${placed} for "${work}"`, removed && `removed ${removed}`].filter(Boolean).join(" and ");
-    does("blocks", what, { work, design: clip(design.trim(), 3000), problems: r.problems.slice(0, 6) });
-    for (const o of this.at(v.place)) if (o !== v) this.remember(o, `${v.name} ${what} in the yard at the ${here.name}.`);
-    return `I ${what} in the yard at the ${here.name}.${trouble}`;
+  /** Goes to a place, into a building, or up to a person. */
+  private go(v: Villager, target: string, does: gear.Does): string {
+    const bare = target.replace(/^(the|to|to the)\s+/i, ""), is = (name: string) => same(name, target) || same(name, bare);
+    const p = this.island.places.find((x) => is(x.name) || same(x.id, bare)), b = p ? undefined : this.state.builds.find((x) => is(x.name)) ?? (/^(my )?home$/i.test(bare) ? this.state.builds.find((x) => x.id === v.home) : undefined);
+    const o = p || b ? undefined : this.others(v).find((x) => is(x.name));
+    if (!p && !b && !o) return `I wanted to walk to "${target}", but there is no such place.`;
+    const from = v.place, before = new Set(this.near(v)), there = p ?? b ?? o!;
+    if (p && Math.hypot(p.x - v.x, p.z - v.z) <= 5) return `I was already at the ${p.name}.`;
+    const travel = () => (p ? this.walk(v, (x, _y, z) => Math.hypot(x - p.x, z - p.z) <= 4, p)
+      : o ? this.walk(v, (x, y, z) => Math.abs(x - o.x) + Math.abs(z - o.z) <= 2 && Math.abs(y - o.y) <= 2, o)
+      : homes.enter(this, v, b!) || builds.approach(this, v, b!, b!.afloat ? 6 : 2));
+    if (!travel()) {
+      // Shut in somewhere: squeeze out, and try once more.
+      const out = this.freeSpot(v);
+      this.moveTo(v, [[v.x, v.y, v.z], out]);
+      if (!travel()) return `I tried to get to ${target}, but found no way there.`;
+    }
+    const inside = b && builds.roomAt(this, v)?.build === b, where = p ? `to the ${p.name}` : o ? `to ${o.name}` : `${inside ? "into" : "to"} "${b!.name}"`;
+    does("go", `walked ${where}`, { from });
+    const met = this.near(v).filter((x) => x !== v);
+    for (const x of met) if (!before.has(x)) this.remember(x, `${v.name} arrived ${this.whereIs(there)}.`);
+    return `I walked ${where}${met.length ? ` and found ${met.map((x) => x.name).join(", ")} there` : ""}.`;
   }
 
   /** A custom is settled once more than half of the whole village is on one side. */
@@ -539,7 +577,7 @@ export class Village {
 
   /** Moves the clock on one round. Returns true when the day is over. */
   endRound(): boolean {
-    this.work();
+    for (const b of this.state.builds) ground.harvest(this, b);
     if (this.config.danger && this.isNight) danger.prowl(this);
     this.state.round++;
     if (this.config.danger && this.state.round === this.config.pace.roundsPerDay) danger.nightfall(this);
@@ -550,20 +588,15 @@ export class Village {
   startDay() {
     this.state.day++;
     this.state.round = 0;
-    for (const [id, yard] of Object.entries(this.state.yards)) {
-      const made = listItems(yard.made);
-      yard.made = {};
-      if (made) this.emit({ kind: "machines", actor: null, place: id, text: `Machines at the ${this.place(id).name} gathered ${made} yesterday.` });
+    for (const b of this.state.builds) {
+      const made = listItems(b.made);
+      b.made = {};
+      if (made) this.emit({ kind: "machines", actor: null, place: this.nearest(b).id, text: `The machines of "${b.name}" gathered ${made} yesterday.` });
     }
-    const bonus: Record<string, number> = {};
-    for (const b of this.state.buildings) {
-      if (b.done) for (const [k, n] of Object.entries(this.island.buildings[b.type]?.regrow ?? {})) bonus[k] = (bonus[k] ?? 0) + n;
-    }
-    for (const [k, r] of Object.entries(this.island.resources)) {
-      const perDay = (r.regrow + (bonus[k] ?? 0)) * 3;
-      this.state.stock[k] = clamp((this.state.stock[k] ?? 0) + perDay, 0, r.max);
-    }
-    for (const v of this.state.villagers) v.energy = 100;
+    const fish = this.island.resources.fish!, more = this.state.builds.reduce((n, b) => n + (b.type && this.done(b) ? this.island.buildings[b.type]?.regrow?.fish ?? 0 : 0), 0);
+    this.state.fish = clamp(this.state.fish + fish.regrow! + more, 0, fish.max!);
+    ground.regrow(this);
+    for (const v of this.state.villagers) { v.energy = Math.max(v.energy, homes.sleptWell(this, v) ? 100 : this.island.rest.morning); v.bed = undefined; }
     this.emit({ kind: "day", actor: null, place: null, text: `Day ${this.state.day} begins.` });
     family.morning(this);
   }
