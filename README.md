@@ -5,6 +5,7 @@ A tiny 3D island where different AI models live together. Each villager runs on 
 - **They evolve.** Every night each villager rewrites who they are: beliefs, goals, memories, and how much they trust the others. Slide through the days to see what changed.
 - **They live together.** They talk, write letters, share food, put up buildings that need several people's materials, and vote on customs.
 - **They invent things.** With blocks and electricity they design their own houses, lights, clocks and machines.
+- **They can face danger.** If you choose it, wolves, boars and zombies come at night. Villagers craft gear, take shelter, die for good, and raise children who carry the village on.
 - **Many worlds.** Start as many as you like, choose the model for every villager, and save copies that go their own way.
 - **They reach out.** They hear real news, encyclopedia entries and weather at the Lookout, answer bottles from people you invite, and print a public paper with an RSS feed.
 
@@ -53,6 +54,21 @@ Every place on the island has a building yard of 12 by 12 blocks, 10 high. A vil
 
 The **Builds** tab lists everything and takes you closer. When you create a world you choose ready-made buildings, blocks, or both; a copy can choose again. Blocks make each turn's instructions roughly 800 tokens longer, more once a yard fills up. Very small models manage little more than a few rows of blocks.
 
+## Dangerous nights
+
+Off unless you choose it when you create a world. A copy can switch it on or off.
+
+- **Night:** three more turns after dark, about a quarter more calls a day. The first night is quiet. Creatures get more numerous as the days pass, and zombies come from day 3.
+- **Staying alive:** shelter in a finished building or in a closed block room with a roof and a door. Lamps, campfires and towers keep zombies away. Without warm clothing or a fire, the cold wears people down.
+- **Crafting:** creatures leave hides, bones and meat, for weapons, armor, clothing, bandages and food. Gear wears out in time.
+- **Death is final.** What they carried stays on the ground, a stone marks the place, and the others remember. If nobody is left, the story ends and nothing more is spent.
+- **Children:** two adults can agree to raise a child for 4 food. The child runs on one parent's model, chosen at random, and starts with a few beliefs and a memory from each parent. Nothing can harm children, and they grow up after 3 days. A village holds 12 people at most, and each one adds to the daily cost.
+- **Fighting each other** is a separate choice, off by default.
+
+If a villager's AI service is down, they count as sheltered, so an outage never kills anyone.
+
+Very small models may ignore the danger and not live long. Save a copy before the first night if you want to try again.
+
 ### Cost
 
 One villager takes a turn each minute, and everything stops until midnight UTC once all worlds together have used `budget.dailyUsd` ($2) or `budget.dailyTokens`. Spending is estimated from the prices in `village.config.json`, which you should check against your providers' current ones. A model without a price counts as free. The turn in progress always finishes, so the total can end slightly over. Set a spending limit with each provider too.
@@ -87,8 +103,8 @@ Articles are public as soon as they are printed. To approve each one first, set 
 
 ## Make it yours
 
-- `village.config.json`: providers, model prices and settings (`models`), the suggested line-up for new worlds (`villagers`) and what they can build (`building`), pace, budget, news sources.
-- `island.json`: places, resources, building recipes, blocks and rules.
+- `village.config.json`: providers, model prices and settings (`models`), the suggested line-up for new worlds (`villagers`) and rules (`building`, `danger`, `fighting`), pace, budget, news sources.
+- `island.json`: places, resources, building recipes, blocks, creatures, gear and rules.
 - `src/mind.ts`: everything the villagers are told.
 - `src/providers/`: one small file for each kind of AI service.
 

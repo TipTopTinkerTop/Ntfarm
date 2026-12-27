@@ -315,6 +315,38 @@ export function working(yard: Yard, rules: BlockRules, part: Part): { count: num
   return { count: Math.min(at.length, kind?.atMost ?? Infinity), kind };
 }
 
+/** Sizes of the closed rooms in a yard: air that nothing outside can reach, with a door to get in by. */
+export function closedRooms(yard: Yard, rules: BlockRules, smallest: number): number[] {
+  const on = duties(yard), [w, h, d] = rules.size;
+  const open = (at: string) => {
+    const b = yard.blocks[at], p = partOf(rules, b);
+    return !b || p === "wire" || p === "sign" || p === "switch" || p === "button" || (p === "door" && (on.get(at) ?? 0) >= 0.5);
+  };
+  const seen = new Set<string>();
+  /** Everything reachable from here, staying within one cell of the yard. */
+  const flood = (start: string) => {
+    const found = [start];
+    seen.add(start);
+    for (const here of found) for (const side of SIDES) {
+      const next = beside(here, side), [x, y, z] = spot(next);
+      if (x < -1 || y < 0 || z < -1 || x > w || y > h || z > d || seen.has(next) || !open(next)) continue;
+      seen.add(next);
+      found.push(next);
+    }
+    return found;
+  };
+  if (!Object.values(yard.blocks).some((b) => partOf(rules, b) === "door")) return [];
+  flood("-1,0,-1");
+  const rooms: number[] = [];
+  for (let x = 0; x < w; x++) for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) {
+    const at = cell([x, y, z]);
+    if (seen.has(at) || !open(at)) continue;
+    const room = flood(at);
+    if (room.length >= smallest && room.some((c) => SIDES.some((side) => partOf(rules, yard.blocks[beside(c, side)]) === "door"))) rooms.push(room.length);
+  }
+  return rooms;
+}
+
 /** Explains what every electric part did in the last turn, and why anything without power has none. */
 export function explain(yard: Yard, rules: BlockRules, limit = 16): string[] {
   const c = circuitOf(yard, rules), on = duties(yard), groups = new Map<string, string[]>();

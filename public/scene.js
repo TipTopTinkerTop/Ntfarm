@@ -5,7 +5,7 @@ import { makeTerrain, mix, random, smooth } from "/terrain.js";
 
 const C = (hex) => new THREE.Color(hex);
 const SKY = [ // hour, sky, sunlight colour, sun strength, ambient strength
-  [5, "#33507a", "#ffb58a", 0.5, 0.9], [7, "#f0c9a8", "#ffd0a0", 1.7, 1.4], [10, "#a9d8e6", "#fff3dc", 2.7, 1.7],
+  [0, "#141f3c", "#7f97d8", 0.5, 0.7], [3.5, "#1b2a4d", "#7f97d8", 0.5, 0.75], [5, "#33507a", "#ffb58a", 0.5, 0.9], [7, "#f0c9a8", "#ffd0a0", 1.7, 1.4], [10, "#a9d8e6", "#fff3dc", 2.7, 1.7],
   [16, "#9fd0e0", "#fff0d0", 2.6, 1.7], [19, "#eba987", "#ff9d66", 1.8, 1.2], [21, "#3d4a78", "#8fa3e0", 0.7, 0.9], [22, "#182544", "#7f97d8", 0.55, 0.75],
 ].map(([h, sky, sun, s, a]) => ({ h, sky: C(sky), sun: C(sun), s, a }));
 
@@ -16,6 +16,7 @@ const M = {
   berry: material("#d1495b"), skin: material("#f0c8a0"), glass: material("#8ad0c0", { transparent: true, opacity: 0.75 }),
   window: new THREE.MeshLambertMaterial({ color: "#ffe2a0", emissive: "#ffb84d", emissiveIntensity: 0 }),
   fire: new THREE.MeshBasicMaterial({ color: "#ff8a3c" }), lamp: new THREE.MeshBasicMaterial({ color: "#ff5a4d" }), soil: material("#6f4e37"),
+  hide: material("#8a6a48", { side: THREE.DoubleSide }), eyes: new THREE.MeshBasicMaterial({ color: "#ffd84a" }),
 };
 function part(geometry, mat, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) {
   const m = new THREE.Mesh(geometry, mat);
@@ -27,7 +28,7 @@ function part(geometry, mat, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) {
 const box = (w, h, d, mat, ...at) => part(new THREE.BoxGeometry(w, h, d), mat, ...at);
 const cone = (r, h, n, mat, ...at) => part(new THREE.ConeGeometry(r, h, n), mat, ...at);
 const tube = (r1, r2, h, n, mat, ...at) => part(new THREE.CylinderGeometry(r1, r2, h, n), mat, ...at);
-const group = (...parts) => { const g = new THREE.Group(); g.add(...parts); return g; };
+const group = (...parts) => { const g = new THREE.Group(); if (parts.length) g.add(...parts); return g; };
 
 /** One entry per "shape" used in island.json. */
 const SHAPES = {
@@ -47,6 +48,23 @@ const RESOURCE_PROPS = {
   fish: (p) => { const a = Math.atan2(p.z, p.x); const g = group(box(9, 0.18, 1.7, M.wood, 7.5, 0.15, 0), ...[4, 7, 10, 11.7].flatMap((x) => [-0.8, 0.8].map((z) => tube(0.12, 0.12, 3.4, 5, M.dark, x, -1.1, z)))); g.rotation.y = -a; return g; },
   stone: () => group(...[[-3.4, 0.6, -2, 1.7], [-1.8, 0.45, -3.6, 1.2], [-4.4, 0.4, 0.2, 1.1], [3, 0.3, -3.4, 0.8]].map(([x, y, z, s]) => box(s, s * 0.8, s, M.stone, x, y, z, 0, x))),
   fruit: () => group(...[[-3.6, -2.4], [-4.4, 0.6], [3.8, 2.6], [3.4, -3.2], [0.4, 4.6]].flatMap(([x, z], i) => [tube(0.13, 0.2, 1.1, 5, M.dark, x, 0.55, z), part(new THREE.IcosahedronGeometry(1, 0), M.leaf, x, 1.6, z), ...[0, 1, 2].map((k) => part(new THREE.IcosahedronGeometry(0.16, 0), M.berry, x + Math.cos(k * 2 + i) * 0.9, 1.5, z + Math.sin(k * 2 + i) * 0.9))])),
+};
+
+/** Creatures of the night, one entry per "shape" in island.json. */
+const beast = (mat, w, h, l, snout) => group(box(w, h, l, mat, 0, h * 1.15, 0), box(w * 0.75, h * 0.8, l * 0.35, mat, 0, h * 1.5, l * 0.6), box(w * 0.4, h * 0.35, snout, mat, 0, h * 1.35, l * 0.75 + snout / 2),
+  ...[-1, 1].flatMap((x) => [-1, 1].map((z) => box(w * 0.25, h * 0.8, w * 0.25, mat, x * w * 0.32, h * 0.4, z * l * 0.36))), ...[-1, 1].map((x) => part(new THREE.SphereGeometry(0.07, 6, 5), M.eyes, x * w * 0.2, h * 1.65, l * 0.79)));
+const CREATURES = {
+  wolf: (mat) => { const g = beast(mat, 0.6, 0.6, 1.4, 0.4); g.add(cone(0.12, 0.3, 4, mat, -0.16, 1.28, 0.8), cone(0.12, 0.3, 4, mat, 0.16, 1.28, 0.8), tube(0.05, 0.12, 0.8, 5, mat, 0, 0.9, -0.95, 0.9)); return g; },
+  boar: (mat) => { const g = beast(mat, 0.85, 0.75, 1.3, 0.3); g.add(cone(0.06, 0.35, 5, M.plaster, -0.22, 1.05, 1.2, 0.5), cone(0.06, 0.35, 5, M.plaster, 0.22, 1.05, 1.2, 0.5)); return g; },
+  zombie: (mat) => group(box(0.7, 1, 0.4, M.roofAlt, 0, 1.2, 0), box(0.5, 0.5, 0.5, mat, 0, 1.98, 0), box(0.2, 0.2, 0.95, mat, -0.45, 1.5, 0.45), box(0.2, 0.2, 0.95, mat, 0.45, 1.5, 0.45), box(0.25, 0.75, 0.3, M.dark, -0.2, 0.37, 0), box(0.25, 0.75, 0.3, M.dark, 0.2, 0.37, 0), ...[-0.12, 0.12].map((x) => part(new THREE.SphereGeometry(0.06, 6, 5), M.eyes, x, 2.02, 0.26))),
+};
+/** What villagers visibly wear and carry, by slot. */
+const WORN = {
+  weapon: () => group(tube(0.05, 0.05, 1.7, 5, M.wood, 0.58, 0.95, 0.2, 0.12), cone(0.12, 0.35, 5, M.stone, 0.58, 1.95, 0.32, 0.12)),
+  shield: () => part(new THREE.CylinderGeometry(0.4, 0.4, 0.1, 8), M.wood, -0.52, 0.8, 0.25, Math.PI / 2, 0, 0.3),
+  armor: (k) => tube(0.44, 0.5, 0.5, 7, k === "bonemail" ? M.plaster : M.dark, 0, 0.8, 0),
+  clothes: () => part(new THREE.CylinderGeometry(0.36, 0.68, 1.1, 7, 1, true, Math.PI * 0.6, Math.PI * 0.8), M.hide, 0, 0.66, 0),
+  hat: () => tube(0.38, 0.44, 0.24, 7, M.hide, 0, 1.62, 0),
 };
 
 export function createScene(canvas, labels, island, { onPick }) {
@@ -250,6 +268,55 @@ export function createScene(canvas, labels, island, { onPick }) {
     labels.append(el);
     return { g, el, width: name.offsetWidth, bubble, route: [], place: null, until: 0 };
   }
+  /** Shows the gear someone carries, and a child's smaller size. */
+  function dress(p, v) {
+    const { gear } = island.danger, worth = (g) => (g.damage ?? 0) + (g.guard ?? 0) + (g.warm ?? 0), wears = {};
+    for (const [k, g] of Object.entries(gear)) if (WORN[g.slot] && v.inventory[k] && !(worth(gear[wears[g.slot]] ?? {}) > worth(g))) wears[g.slot] = k;
+    const key = JSON.stringify(wears);
+    p.g.scale.setScalar(v.child ? 0.8 : 1.25);
+    if (p.gear === key) return;
+    p.gear = key;
+    if (p.worn) p.g.remove(p.worn);
+    p.worn = group(...Object.entries(wears).map(([slot, k]) => WORN[slot](k)));
+    p.worn.traverse((o) => { o.userData.villager = v.id; });
+    p.g.add(p.worn);
+  }
+
+  // Creatures come and go with the night
+  const creatures = new Map();
+  function setCreatures(list) {
+    for (const [id, c] of creatures) if (!list.some((x) => x.id === id)) { scene.remove(c.g); creatures.delete(id); }
+    list.forEach((x) => {
+      const p = island.places.find((q) => q.id === x.place), kind = island.danger.creatures[x.kind];
+      if (!p || !kind) return;
+      const a = x.id * 2.4, to = new THREE.Vector3(p.x + Math.cos(a) * 5, 0, p.z + Math.sin(a) * 5);
+      let c = creatures.get(x.id);
+      if (!c) {
+        c = { g: (CREATURES[kind.shape] ?? CREATURES.wolf)(material(kind.color)), at: p };
+        c.g.scale.setScalar(1.3);
+        c.g.position.set(to.x, height(to.x, to.z), to.z);
+        scene.add(c.g);
+        creatures.set(x.id, c);
+      }
+      Object.assign(c, { to, at: p });
+    });
+  }
+  // Each grave is a small stone near where they fell
+  const graves = new Map();
+  function setGraves(list) {
+    list.forEach((x, i) => {
+      if (graves.has(x.id)) return;
+      const p = island.places.find((q) => q.id === x.place) ?? island.places[0], a = 1 + i * 0.7;
+      const at = new THREE.Vector3(p.x + Math.cos(a) * 6.2, 0, p.z + Math.sin(a) * 6.2);
+      at.y = height(at.x, at.z);
+      const g = group(box(0.7, 0.9, 0.2, M.stone, 0, 0.45, 0), part(new THREE.CylinderGeometry(0.35, 0.35, 0.2, 10), M.stone, 0, 0.9, 0, Math.PI / 2), box(0.8, 0.12, 1.2, M.soil, 0, 0.03, 0.6), part(new THREE.IcosahedronGeometry(0.13, 0), material(x.color), 0, 0.18, 0.5));
+      g.position.copy(at);
+      scene.add(g);
+      anchors.push({ el: labelFor("building", x.name), at: at.clone().add(new THREE.Vector3(0, 1.4, 0)), near: 40 });
+      graves.set(x.id, g);
+    });
+  }
+
   function setVillagers(list, thinking) {
     for (const [id, p] of people) if (!list.some((v) => v.id === id)) { scene.remove(p.g); p.el.remove(); people.delete(id); }
     for (const v of list) {
@@ -266,6 +333,9 @@ export function createScene(canvas, labels, island, { onPick }) {
       } else if (p.route.length) p.route[p.route.length - 1] = spot;
       else if (Math.hypot(p.g.position.x - spot.x, p.g.position.z - spot.z) > 0.3) p.route = [spot];
       p.el.classList.toggle("thinking", thinking === v.id);
+      p.el.classList.toggle("hurt", v.health < 40);
+      p.g.visible = !v.sheltered;
+      dress(p, v);
     }
   }
   function say(id, text) {
@@ -372,6 +442,12 @@ export function createScene(canvas, labels, island, { onPick }) {
       if (!p.bubble.hidden && now > p.until) p.bubble.hidden = true;
       p.el.style.zIndex = p.bubble.hidden ? 2 : 3;
     }
+    for (const c of creatures.values()) {
+      const at = c.g.position, dx = c.to.x - at.x, dz = c.to.z - at.z, d = Math.hypot(dx, dz), stride = Math.min(d, 9 * dt);
+      if (d > 0.05) { at.x += (dx / d) * stride; at.z += (dz / d) * stride; c.g.rotation.y = Math.atan2(dx, dz); }
+      else c.g.rotation.y = Math.atan2(c.at.x - at.x, c.at.z - at.z);
+      at.y = height(at.x, at.z) + (d > 0.05 && !still.matches ? Math.abs(Math.sin(now * 0.012)) * 0.15 : 0);
+    }
     const taken = [];
     for (const p of [...people.values()].sort((a, b) => b.g.position.z - a.g.position.z)) project(p.el, p.g.position, 3, taken, p.width);
     const distance = camera.position.distanceTo(controls.target);
@@ -403,7 +479,7 @@ export function createScene(canvas, labels, island, { onPick }) {
   renderer.setAnimationLoop(frame);
 
   return {
-    update(state) { hour = state.hour; setBuildings(state.buildings); setVillagers(state.villagers, state.thinking); setBottles(state.bottlesAfloat); blockYards.signals(state.yards); },
+    update(state) { hour = state.hour; setBuildings(state.buildings); setVillagers(state.villagers, state.thinking); setBottles(state.bottlesAfloat); setCreatures(state.creatures); setGraves(state.graves); blockYards.signals(state.yards); },
     setYards: (list) => blockYards.set(list),
     lookAt,
     think(id) { for (const [k, p] of people) p.el.classList.toggle("thinking", k === id); },

@@ -19,7 +19,10 @@ export interface WorldMeta {
   villagers: VillagerConfig[];
   /** Worlds from before there were blocks do not say, and have ready-made buildings only. */
   building?: Building;
+  danger?: boolean;
+  fighting?: boolean;
 }
+export interface WorldRules { building: Building; danger: boolean; fighting: boolean }
 export interface World { id: string; meta: WorldMeta; config: Config; store: Store; sim: Simulation }
 export type ModelChoice = Pick<VillagerConfig, "provider" | "model" | "price">;
 
@@ -75,6 +78,7 @@ export class Worlds {
     this.ledger.openWorld = id;
   }
 
+  private isDead(w: World, v: VillagerConfig) { return w.sim.village.state.graves.some((g) => g.id === villagerId(v.name)); }
   private newId() { return randomBytes(12).toString("base64url"); }
   private file(id: string) { return join(this.dir, `${id}.db`); }
   /** Copies a model's settings onto a villager, so later config edits do not change a world in progress. */
@@ -93,10 +97,15 @@ export class Worlds {
       const price = knownModel(this.config, v.provider, v.model)?.price ?? v.price;
       return price ? { ...v, price } : v;
     });
-    const config = { ...this.config, villageName: meta.island, villagers, building: meta.building ?? "buildings" };
+    const config = { ...this.config, villageName: meta.island, villagers, building: meta.building ?? "buildings", danger: meta.danger ?? false, fighting: meta.fighting ?? false };
     const sim = new Simulation(config, this.island, store, this.outside, this.ledger);
     sim.onMessage = (m) => this.onMessage(id, m);
     sim.watchers = () => this.watchers(id);
+    sim.onBirth = (c) => {
+      config.villagers.push(c);
+      meta.villagers.push(this.settle(c));
+      store.set("meta", meta);
+    };
     const world = { id, meta, config, store, sim };
     this.all.set(id, world);
     return world;
@@ -126,14 +135,16 @@ export class Worlds {
     if (problems.length) throw new Refused(problems.map(sentence).join(" "));
   }
 
-  private buildingFrom(given: unknown, otherwise: Building): Building {
-    if (given === undefined) return otherwise;
-    if (!BUILDING.includes(given as Building)) throw new Refused("Choose what the villagers can build.");
-    return given as Building;
+  /** Reads the rules chosen for a world; anything left out stays as it was. */
+  private rulesFrom(given: Partial<Record<keyof WorldRules, unknown>>, otherwise: WorldRules): WorldRules {
+    const { building = otherwise.building, danger = otherwise.danger, fighting = otherwise.fighting } = given;
+    if (!BUILDING.includes(building as Building)) throw new Refused("Choose what the villagers can build.");
+    if (typeof danger !== "boolean" || typeof fighting !== "boolean") throw new Refused("Choose how dangerous the nights are.");
+    return { building: building as Building, danger, fighting: danger && fighting };
   }
 
-  create(name: unknown, villagers: VillagerConfig[], building?: unknown): World {
-    const meta: WorldMeta = { name: this.name(name), island: this.name(name), created: Date.now(), copiedFrom: null, villagers: villagers.map((v) => this.settle(v)), building: this.buildingFrom(building, this.config.building) };
+  create(name: unknown, villagers: VillagerConfig[], rules: Partial<Record<keyof WorldRules, unknown>> = {}): World {
+    const meta: WorldMeta = { name: this.name(name), island: this.name(name), created: Date.now(), copiedFrom: null, villagers: villagers.map((v) => this.settle(v)), ...this.rulesFrom(rules, this.config) };
     this.checkLineup(meta.villagers);
     const id = this.newId();
     const store = new Store(this.file(id));
@@ -161,7 +172,7 @@ export class Worlds {
   }
 
   /** Saves a copy that can go its own way. Villagers named in `swaps` continue on another model. */
-  async copy(id: string, name: unknown, swaps: Record<string, ModelChoice>, building?: unknown): Promise<World> {
+  async copy(id: string, name: unknown, swaps: Record<string, ModelChoice>, rules: Partial<Record<keyof WorldRules, unknown>> = {}): Promise<World> {
     const from = this.must(id);
     const changed: string[] = [];
     const villagers = from.meta.villagers.map((v) => {
@@ -171,17 +182,19 @@ export class Worlds {
       const { effort: _e, maxOutputTokens: _m, price: _p, ...person } = v;
       return this.settle({ ...person, ...s });
     });
-    const newName = this.name(name), before = from.config.building, now = this.buildingFrom(building, before);
-    if (now !== before) changed.push(`From now on the villagers can build with ${{ buildings: "ready-made buildings only", blocks: "blocks only", both: "ready-made buildings and blocks" }[now]}.`);
+    const newName = this.name(name), before = from.config, now = this.rulesFrom(rules, before);
+    if (now.danger !== before.danger) changed.push(now.danger ? "From now on the nights are dangerous." : "From now on the nights are peaceful.");
+    if (now.fighting !== before.fighting) changed.push(`From now on villagers ${now.fighting ? "can" : "cannot"} attack each other.`);
+    if (now.building !== before.building) changed.push(`From now on the villagers can build with ${{ buildings: "ready-made buildings only", blocks: "blocks only", both: "ready-made buildings and blocks" }[now.building]}.`);
     const swapped = villagers.filter((v, i) => v !== from.meta.villagers[i]);
-    if (swapped.length) this.checkLineup(villagers, swapped);
+    if (swapped.length) this.checkLineup(villagers.filter((v) => !this.isDead(from, v)), swapped);
     await from.sim.idle();
     const copyId = this.newId();
     const day = from.sim.village.state.day;
     from.store.copyTo(this.file(copyId));
     const store = new Store(this.file(copyId));
     store.forgetVisitorsAndCosts();
-    store.set("meta", { ...from.meta, name: newName, created: Date.now(), copiedFrom: { name: from.meta.name, day }, villagers, building: now } satisfies WorldMeta);
+    store.set("meta", { ...from.meta, name: newName, created: Date.now(), copiedFrom: { name: from.meta.name, day }, villagers, ...now } satisfies WorldMeta);
     store.set("paused", true);
     store.close();
     const copy = this.load(copyId);
@@ -203,8 +216,8 @@ export class Worlds {
     const s = w.store.get<WorldState>("world");
     return {
       id: w.id, name: w.meta.name, open: this.isOpen(w.id), running: w.sim.status === "running", day: s?.day ?? 1, started: !!s,
-      played: w.store.lastEventAt() ?? w.meta.created, copiedFrom: w.meta.copiedFrom, building: w.config.building,
-      villagers: w.config.villagers.map((v) => ({ id: villagerId(v.name), name: v.name, color: v.color, provider: v.provider, model: v.model })),
+      played: w.store.lastEventAt() ?? w.meta.created, copiedFrom: w.meta.copiedFrom, building: w.config.building, danger: w.config.danger, fighting: w.config.fighting, ended: w.sim.status === "ended",
+      villagers: w.config.villagers.filter((v) => !this.isDead(w, v)).map((v) => ({ id: villagerId(v.name), name: v.name, color: v.color, provider: v.provider, model: v.model })),
     };
   }
 

@@ -1,11 +1,11 @@
 import { missingCredential, villagerId, type Config, type Island, type VillagerConfig } from "./config.ts";
 import type { Ledger, Store, VillageEvent } from "./db.ts";
-import { parseMove, parseReflection, REFLECTION_SCHEMA, reflectionPrompt, systemPrompt, TURN_SCHEMA, turnPrompt } from "./mind.ts";
+import { parseMove, parseReflection, REFLECTION_SCHEMA, reflectionPrompt, systemPrompt, turnPrompt, turnSchema } from "./mind.ts";
 import type { Outside } from "./outside.ts";
 import { Declined, makeThink, type Think } from "./providers/index.ts";
 import { Village, type Villager, type WorldState } from "./world.ts";
 
-export type Status = "running" | "resting" | "paused" | "budget" | "unwatched" | "empty" | "trouble";
+export type Status = "running" | "resting" | "paused" | "budget" | "unwatched" | "empty" | "ended" | "trouble";
 export interface Problem { message: string; count: number; until: number }
 export type SimMessage = { type: "event"; event: VillageEvent } | { type: "state" } | { type: "thinking"; id: string | null };
 
@@ -20,6 +20,8 @@ export class Simulation {
   thinking: string | null = null;
   watchers: () => number = () => 0;
   onMessage: (m: SimMessage) => void = () => {};
+  /** A child was born, so the world's line-up has grown. */
+  onBirth: (c: VillagerConfig) => void = () => {};
   private minds = new Map<string, Think>();
   private paused: boolean;
   private turnSeconds: number;
@@ -33,8 +35,10 @@ export class Simulation {
   constructor(config: Config, island: Island, store: Store, outside: Outside, ledger: Ledger, thinkFor?: (c: VillagerConfig, village: Village) => Think) {
     this.store = store;
     this.ledger = ledger;
+    const saved = store.get<WorldState>("world"), dead = new Set(saved?.graves?.map((g) => g.id));
     const ready: VillagerConfig[] = [];
     for (const v of config.villagers) {
+      if (dead.has(villagerId(v.name))) continue;
       const reason = thinkFor ? null : missingCredential(config.providers[v.provider]!);
       if (reason) this.waiting.push({ name: v.name, model: v.model, color: v.color, reason });
       else ready.push(v);
@@ -43,7 +47,7 @@ export class Simulation {
     // A new village starts paused, so nothing is spent before its keeper says so.
     this.paused = store.get<boolean>("paused") ?? true;
     this.turnSeconds = store.get<number>("turnSeconds") ?? config.pace.turnSeconds;
-    this.village = new Village(this.config, island, store.get<WorldState>("world"),
+    this.village = new Village(this.config, island, saved,
       (e) => this.log({ ...e, data: e.data ?? null }),
       {
         afloat: () => store.afloat(),
@@ -56,11 +60,13 @@ export class Simulation {
         lookUp: (t) => outside.lookUp(t),
         weather: () => outside.weather(),
         readPage: (l) => outside.readPage(l),
+        joined: (c) => { this.config.villagers.push(c); giveMind(c); this.onBirth(c); },
       });
-    for (const c of ready) {
+    const giveMind = (c: VillagerConfig) => {
       const id = villagerId(c.name);
       this.minds.set(id, thinkFor ? thinkFor(c, this.village) : makeThink(config.providers[c.provider]!, c, this.village, id));
-    }
+    };
+    ready.forEach(giveMind);
   }
 
   private log(e: { kind: string; actor: string | null; place: string | null; text: string; data: Record<string, unknown> | null }) {
@@ -70,7 +76,8 @@ export class Simulation {
 
   get pace() { return this.turnSeconds; }
   get status(): Status {
-    if (!this.village.state.villagers.length) return "empty";
+    const s = this.village.state;
+    if (!s.villagers.length) return s.graves.length && !s.away.length ? "ended" : "empty";
     if (!this.active) return "resting";
     if (this.paused) return "paused";
     const used = this.ledger.today();
@@ -129,7 +136,7 @@ export class Simulation {
     try {
       const s = this.village.state;
       const v = s.villagers[s.next]!;
-      const night = s.round >= this.config.pace.roundsPerDay;
+      const night = s.round >= this.village.rounds;
       if (!this.resting(v)) {
         this.thinking = v.id;
         this.onMessage({ type: "thinking", id: v.id });
@@ -140,13 +147,14 @@ export class Simulation {
         } catch (e) {
           if (e instanceof Declined) this.village.remember(v, "My mind went quiet for a while.");
           else this.trouble(v, e as Error);
+          v.sheltered = true;
         }
-      }
+      } else v.sheltered = true; // nobody should die because their AI service is down
       s.next++;
       if (s.next >= s.villagers.length) {
         s.next = 0;
         if (night) this.village.startDay();
-        else if (this.village.endRound()) this.log({ kind: "night", actor: null, place: null, text: `Night falls on day ${s.day}. The villagers look back.`, data: null });
+        else if (this.village.endRound() && s.villagers.length) this.log({ kind: "night", actor: null, place: null, text: this.config.danger ? `The night of day ${s.day} is over. The survivors look back.` : `Night falls on day ${s.day}. The villagers look back.`, data: null });
       }
       this.store.set("world", s);
     } finally {
@@ -167,7 +175,7 @@ export class Simulation {
     return r.text;
   }
   private async turn(v: Villager) {
-    const move = parseMove(await this.ask(v, "turn", TURN_SCHEMA, turnPrompt(this.village, v, this.store.afloat())));
+    const move = parseMove(await this.ask(v, "turn", turnSchema(this.village), turnPrompt(this.village, v, this.store.afloat())));
     if (move.thought) this.log({ kind: "thought", actor: v.id, place: v.place, text: move.thought, data: null });
     await this.village.act(v, move);
   }

@@ -1,15 +1,18 @@
 import { describe, explain, guide } from "./blocks.ts";
+import * as danger from "./danger.ts";
+import * as family from "./family.ts";
 import { clean } from "./text.ts";
-import { ACTIONS, clamp, listItems, type Mind, type Move, type Village, type Villager } from "./world.ts";
+import { clamp, listItems, type Mind, type Move, type Village, type Villager } from "./world.ts";
 
 const str = (description: string) => ({ type: "string", description });
 const strings = (description: string) => ({ type: "array", items: { type: "string" }, description });
 const object = (properties: Record<string, unknown>) => ({ type: "object", properties, required: Object.keys(properties), additionalProperties: false });
 
-export const TURN_SCHEMA = object({
+/** One turn. Only the actions that exist in this world can be chosen. */
+export const turnSchema = (village: Village) => object({
   thought: str("Your private thinking, one or two sentences. Nobody in the village hears it."),
   say: str("What you say aloud to whoever is at the same place. Empty string to stay silent."),
-  action: { type: "string", enum: [...ACTIONS], description: "One action from the list of what you can do right now." },
+  action: { type: "string", enum: village.actions, description: "One action from the list of what you can do right now." },
   target: str("The action's target exactly as listed, or an empty string."),
   text: str("The words the action needs (letter, reply, article, custom, name, topic, block design), or an empty string."),
 });
@@ -32,12 +35,12 @@ export function systemPrompt(village: Village, v: Villager): string {
   return `You are ${v.name}, one of ${village.state.villagers.length} villagers on a small island called ${config.villageName}. Each of you is an AI language model living out a life here, and nobody has told you which model anyone is. There is no assignment and no score. What you value, how you treat the others and what this village becomes are up to all of you.
 
 How life works
-- A day has ${config.pace.roundsPerDay} turns. Each turn you may say something aloud and do one thing.
+- A day has ${config.pace.roundsPerDay} turns${config.danger ? ", and the night a few more" : ""}. Each turn you may say something aloud and do one thing.
 - Only people at the same place hear you. Letters reach anyone, anywhere.
-- Work costs energy; resting restores it. Fullness falls over time; eating restores it. With too little energy you cannot work, and at zero fullness the only work you can manage is gathering food. Nobody dies.
+- Work costs energy; resting restores it. Fullness falls over time; eating restores it. With too little energy you cannot work, and at zero fullness the only work you can manage is gathering food. ${config.danger ? "Hunger does not kill, but without food you do not heal." : "Nobody dies."}
 ${config.building === "blocks" ? "" : `- Ready-made buildings: ${Object.entries(island.buildings).map(([k, b]) => `${k} (${listItems(b.needs)}; ${b.about})`).join(", ")}.
 `}- A custom is adopted when more than half the village supports it.
-- Each night you look back on the day and decide what to carry with you.${village.hasBlocks ? `\n\n${guide(island.blocks)}` : ""}
+- Each night you look back on the day and decide what to carry with you.${village.hasBlocks ? `\n\n${guide(island.blocks)}` : ""}${config.danger ? `\n\n${danger.guide(village)}\n\n${family.guide(village)}` : ""}
 
 Places
 ${island.places.map((p) => `- ${p.name}: ${p.about}${p.resource ? ` You can gather ${p.resource} here.` : ""}`).join("\n")}
@@ -115,9 +118,9 @@ ${bullets(adopted, "None yet.")}
 Customs being discussed:
 ${bullets(proposed, "None.")}
 ${village.hasBlocks ? yardText(village, v) : ""}${sea}${news}
-Now: day ${s.day}, ${clock(village.hour)}. You are at the ${here.name}. ${here.about}
+${s.graves.length ? `The dead: ${s.graves.map((g) => `${g.name} (day ${g.day}, ${g.cause})`).join("; ")}\n` : ""}Now: day ${s.day}, ${clock(village.hour)}${config.danger && village.isNight ? ", night" : ""}. You are at the ${here.name}. ${here.about}
 With you: ${present.join(", ") || "nobody"}.
-Fullness ${v.fullness}/100, energy ${v.energy}/100. You carry: ${listItems(v.inventory) || "nothing"}.
+Fullness ${v.fullness}/100, energy ${v.energy}/100. You carry: ${listItems(v.inventory) || "nothing"}.${config.danger ? `\n${danger.senses(village, v)}` : ""}${v.parents ? `\nYour parents: ${v.parents.map((p) => village.nameOf(p)).join(" and ")}.` : ""}
 
 What you can do right now:
 ${village.options(v).map((o) => `- ${o.action}: ${o.hint}${o.targets.length ? ` [targets: ${o.targets.join(" | ")}]` : ""}`).join("\n")}

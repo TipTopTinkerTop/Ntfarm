@@ -3,6 +3,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import type { BlockRules } from "./blocks.ts";
+import type { DangerRules } from "./danger.ts";
+import type { FamilyRules } from "./family.ts";
 
 /** What villagers can build from now on: ready-made buildings, their own designs in blocks, or both. */
 export type Building = "buildings" | "blocks" | "both";
@@ -54,9 +56,13 @@ export interface Config {
   outside: OutsideConfig;
   /** Suggested for a new world. A running world has its own. */
   building: Building;
+  /** Creatures at night, and death. Also suggested for a new world. */
+  danger: boolean;
+  /** Whether villagers can attack each other. Only matters where there is danger. */
+  fighting: boolean;
 }
 export interface Place { id: string; name: string; x: number; z: number; about: string; resource?: string; has?: string[] }
-export interface Recipe { shape: string; needs: Record<string, number>; about: string; restBonus?: number; regrow?: Record<string, number> }
+export interface Recipe { shape: string; needs: Record<string, number>; about: string; restBonus?: number; regrow?: Record<string, number>; /** How many people it keeps safe at night. */ shelters?: number; light?: boolean; warm?: boolean }
 export interface Island {
   hours: { from: number; to: number };
   places: Place[];
@@ -66,6 +72,8 @@ export interface Island {
   carryLimit: number;
   buildings: Record<string, Recipe>;
   blocks: BlockRules;
+  danger: DangerRules;
+  family: FamilyRules;
 }
 
 function readJson<T>(path: string): T {
@@ -108,6 +116,7 @@ export function validateConfig(c: Config): Config {
   need(c.pace?.turnSeconds >= 1, "pace.turnSeconds must be at least 1");
   need(Number.isInteger(c.pace?.roundsPerDay) && c.pace.roundsPerDay >= 2, "pace.roundsPerDay must be a whole number of 2 or more");
   need(BUILDING.includes(c.building ??= "both"), `building must be one of ${BUILDING.join(", ")}`);
+  need(typeof (c.danger ??= false) === "boolean" && typeof (c.fighting ??= false) === "boolean", "danger and fighting must be true or false");
   need(c.budget?.dailyUsd >= 0 && c.budget?.dailyTokens >= 0, "budget.dailyUsd and budget.dailyTokens must be 0 (no limit) or more");
   problems.push(...villagerProblems(c.villagers ?? [], c.providers ?? {}));
   for (const m of c.models ?? []) need(!!c.providers?.[m.provider] && !!m.model, `models: "${m.model}" needs a model name and a known provider`);

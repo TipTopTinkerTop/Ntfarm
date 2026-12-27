@@ -50,11 +50,12 @@ export function createVillageServer(opts: { worlds: Worlds; config: Config; isla
     return key ? roleFor(decodeURIComponent(key)) : null;
   };
 
+  const rules = (b: Record<string, unknown>) => ({ building: b.building, danger: b.danger, fighting: b.fighting });
   const snapshot = ({ id, meta, store, sim }: World, who: Role) => {
     const { state, hour } = sim.village;
     return {
       type: "state", worldName: who.kind === "keeper" ? meta.name : meta.island, paper: `/paper/${id}`, demo, role: who.kind, status: sim.status, pace: sim.pace, thinking: sim.thinking,
-      day: state.day, round: state.round, roundsPerDay: config.pace.roundsPerDay, hour,
+      day: state.day, round: state.round, roundsPerDay: sim.village.rounds, hour, danger: sim.village.config.danger, creatures: state.creatures, graves: state.graves, piles: state.piles,
       villagers: state.villagers.map(({ recent: _r, links: _l, ...v }) => v),
       away: state.away.map((v) => ({ id: v.id, name: v.name, color: v.color })),
       waiting: sim.waiting.map((w) => (who.kind === "keeper" ? w : { ...w, reason: "" })),
@@ -137,13 +138,13 @@ export function createVillageServer(opts: { worlds: Worlds; config: Config; isla
     if (path === "/api/session" || path === "/api/models" || path.startsWith("/api/worlds")) {
       if (route === "GET /api/session") return json(res, 200, { role: who.kind, demo, world: who.kind === "visitor" ? who.world : worlds.open?.id ?? null });
       if (who.kind !== "keeper") throw new HttpError(403, "Only the keeper can do that.");
-      if (route === "GET /api/models") return json(res, 200, { providers: await worlds.models(), lineup: config.villagers.map(({ name, color, provider, model }) => ({ name, color, provider, model })), building: config.building });
+      if (route === "GET /api/models") return json(res, 200, { providers: await worlds.models(), lineup: config.villagers.map(({ name, color, provider, model }) => ({ name, color, provider, model })), rules: { building: config.building, danger: config.danger, fighting: config.fighting } });
       if (route === "GET /api/worlds") return json(res, 200, worlds.list().map((w) => worlds.summary(w)).sort((a, b) => b.played - a.played));
       if (method !== "POST") throw new HttpError(404, "Nothing here.");
       const b = await body(req);
       const id = String(b.id ?? "");
       if (route === "POST /api/worlds") {
-        const w = worlds.create(b.name, asList(b.villagers).map((v) => ({ name: clean(v.name, 20), color: String(v.color ?? ""), ...choice(v) })), b.building);
+        const w = worlds.create(b.name, asList(b.villagers).map((v) => ({ name: clean(v.name, 20), color: String(v.color ?? ""), ...choice(v) })), rules(b));
         worlds.switchTo(w.id);
         keeperMoved();
         return json(res, 201, worlds.summary(w));
@@ -153,7 +154,7 @@ export function createVillageServer(opts: { worlds: Worlds; config: Config; isla
       if (route === "POST /api/worlds/rename") { worlds.rename(id, b.name); return json(res, 200, { ok: true }); }
       if (route === "POST /api/worlds/copy") {
         const swaps = Object.fromEntries(asList(b.models).map((m) => [villagerId(String(m.villager ?? "")), choice(m)]));
-        return json(res, 201, worlds.summary(await worlds.copy(id, b.name, swaps, b.building)));
+        return json(res, 201, worlds.summary(await worlds.copy(id, b.name, swaps, rules(b))));
       }
       if (route === "POST /api/worlds/remove") {
         await worlds.remove(id);

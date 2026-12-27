@@ -8,7 +8,7 @@ let tab = "story", chosen = null, detail = null, dayIndex = null, showThoughts =
 const TABS = [["story", "Story"], ["people", "Villagers"], ["compare", "Compare"], ["builds", "Builds"], ["paper", "Paper"], ["bottles", "Bottles"], ["keeper", "Keeper"]];
 
 const clock = (x) => `${String(Math.floor(x)).padStart(2, "0")}:${String(Math.round((x % 1) * 60)).padStart(2, "0")}`;
-const find = (id) => state.villagers.find((v) => v.id === id) ?? state.away.find((v) => v.id === id);
+const find = (id) => state.villagers.find((v) => v.id === id) ?? state.away.find((v) => v.id === id) ?? state.graves.find((v) => v.id === id);
 const nameOf = (id) => find(id)?.name ?? id;
 const placeName = (id) => island.places.find((p) => p.id === id)?.name ?? id;
 const things = (o) => Object.entries(o).map(([k, n]) => `${n} ${k}`).join(", ");
@@ -19,13 +19,14 @@ const count = (n) => n.toLocaleString();
 
 const STATUS = {
   running: "", paused: "The village is paused.", resting: "This world is resting. The keeper has another one open.", budget: "Today's budget is used up. The village wakes again at midnight UTC.",
+  ended: "Nobody is left. The story of this island has ended.",
   unwatched: "Waiting for someone to watch.", empty: "Nobody has arrived yet: no villager has a working AI provider.", trouble: "None of the villagers can reach their AI model right now.",
 };
 function drawHud() {
   document.title = `${state.worldName}, day ${state.day}`;
   $("village-name").textContent = state.worldName;
   $("to-worlds").hidden = state.role !== "keeper";
-  $("clock").textContent = `Day ${state.day}, ${state.round >= state.roundsPerDay ? "night" : clock(state.hour)}`;
+  $("clock").textContent = `Day ${state.day}, ${state.round >= state.roundsPerDay ? "night" : `${clock(state.hour)}${state.danger && (state.hour >= 22 || state.hour < 6) ? ", night" : ""}`}`;
   $("status").textContent = [state.demo && "Demo: these villagers follow a script. No AI is running.", STATUS[state.status]].filter(Boolean).join(" ");
 }
 function drawTabs() {
@@ -83,9 +84,11 @@ const gauge = (label, n) => { const bar = h("i"); bar.style.setProperty("--v", `
 function peopleView() {
   if (chosen) return personView();
   return h("div", {}, state.villagers.map((v) => h("button", { className: "person", onclick: () => pick(v.id) }, dot(v.id), h("span", { className: "tight" },
-    h("span", { className: "row between" }, h("strong", {}, v.name), h("span", { className: "soft small" }, v.model)),
-    h("span", {}, v.mind.identity), h("span", { className: "soft small" }, `${v.mind.mood}, at the ${placeName(v.place)}`)))),
-  state.waiting.map((w) => h("div", { className: "person" }, h("span", { className: "dot", color: w.color }), h("span", { className: "tight" }, h("strong", {}, w.name), h("span", { className: "soft small" }, `${w.model} has not arrived yet${w.reason ? `: ${w.reason}` : ""}`)))));
+    h("span", { className: "row between" }, h("strong", {}, v.name, v.child && " (child)"), h("span", { className: "soft small" }, v.model)),
+    h("span", {}, v.mind.identity), h("span", { className: "soft small" }, `${v.mind.mood}, at the ${placeName(v.place)}${state.danger ? `, health ${v.health}` : ""}`)))),
+  state.waiting.map((w) => h("div", { className: "person" }, h("span", { className: "dot", color: w.color }), h("span", { className: "tight" }, h("strong", {}, w.name), h("span", { className: "soft small" }, `${w.model} has not arrived yet${w.reason ? `: ${w.reason}` : ""}`)))),
+  state.graves.length > 0 && h("section", { className: "stack remembered" }, h("h2", {}, "Remembered"), state.graves.toReversed().map((g) => h("div", { className: "tight" },
+    h("p", {}, dot(g.id), " ", h("strong", {}, g.name), h("span", { className: "soft small" }, ` ${g.model}. Died on day ${g.day} at the ${placeName(g.place)}, ${g.cause}.`)), h("p", {}, g.identity)))));
 }
 async function pick(id) {
   chosen = id;
@@ -119,7 +122,8 @@ function personView() {
   return h("div", { className: "stack" },
     h("button", { className: "link", onclick: () => { chosen = null; draw(); } }, "All villagers"),
     h("div", { className: "tight" }, h("h2", {}, dot(v.id), ` ${v.name}`), h("p", { className: "soft" }, `Runs on ${v.model}. At the ${placeName(v.place)}, carrying ${[things(v.inventory), v.blocks && Object.keys(v.blocks).length > 0 && `finished blocks (${things(v.blocks)})`].filter(Boolean).join(" and ") || "nothing"}.`)),
-    h("div", { className: "tight" }, gauge("Fullness", v.fullness), gauge("Energy", v.energy)),
+    h("div", { className: "tight" }, gauge("Fullness", v.fullness), gauge("Energy", v.energy), state.danger && gauge("Health", v.health)),
+    v.parents && h("p", {}, `${v.child ? "A child" : "Child"} of ${v.parents.map(nameOf).join(" and ")}, here since day ${v.born}.`),
     snaps.length > 1 && h("label", { className: "tight" }, h("span", {}, `Mind after day ${snaps[i].day}${latest ? ", the latest" : ""}`),
       h("input", { type: "range", id: "day", min: 0, max: snaps.length - 1, value: i, oninput: (e) => { dayIndex = Number(e.target.value); draw(); $("day")?.focus(); } }),
       before && h("span", { className: "soft small" }, "Shaded: new since the night before. Struck through: let go.")),
@@ -137,16 +141,17 @@ function personView() {
 }
 
 // Compare
-const MEASURES = [["said", "Spoke"], ["letters", "Letters"], ["gifts", "Gifts"], ["gathered", "Gathered"], ["built", "Built with"], ["blocks", "Blocks placed"], ["removed", "Blocks removed"], ["customs", "Customs proposed"], ["lookups", "Radio"], ["articles", "Articles"], ["bottles", "Bottles answered"]];
+const MEASURES = [["said", "Spoke"], ["letters", "Letters"], ["gifts", "Gifts"], ["gathered", "Gathered"], ["built", "Built with"], ["blocks", "Blocks placed"], ["removed", "Blocks removed"], ["customs", "Customs proposed"], ["crafted", "Crafted"], ["defeated", "Creatures defeated"], ["attacks", "Attacks on villagers"], ["healed", "Healed"], ["lookups", "Radio"], ["articles", "Articles"], ["bottles", "Bottles answered"]];
 function compareView() {
-  const measures = MEASURES.filter(([k]) => island.yards || !["blocks", "removed"].includes(k));
+  const measures = MEASURES.filter(([k]) => (island.yards || !["blocks", "removed"].includes(k)) && (state.danger || !["crafted", "defeated", "attacks", "healed"].includes(k)));
+  const everyone = [...state.villagers, ...state.graves];
   const vs = state.villagers;
-  const first = (v) => h("td", {}, dot(v.id), h("strong", {}, ` ${v.name}`), h("span", { className: "soft" }, v.model));
+  const first = (v) => h("td", {}, dot(v.id), h("strong", {}, ` ${v.name}`), h("span", { className: "soft" }, v.model, v.cause && `, died day ${v.day}`));
   const adopted = state.customs.filter((c) => c.status === "adopted"), open = state.customs.filter((c) => c.status === "proposed");
   const custom = (c) => h("li", {}, c.text, h("span", { className: "soft small" }, ` ${nameOf(c.by)}, day ${c.day}. ${c.supporters.length} for, ${c.opponents.length} against.`));
   return h("div", { className: "stack" },
     h("h2", {}, "What each one does"), h("p", { className: "soft" }, "Totals since arrival. Everyone starts with the same instructions and the same blank character."),
-    h("div", { className: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Villager"), measures.map(([, l]) => h("th", {}, l)))), h("tbody", {}, vs.map((v) => h("tr", {}, first(v), measures.map(([k]) => h("td", {}, String(v.stats[k] ?? 0)))))))),
+    h("div", { className: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Villager"), measures.map(([, l]) => h("th", {}, l)))), h("tbody", {}, everyone.map((v) => h("tr", {}, first(v), measures.map(([k]) => h("td", {}, String(v.stats[k] ?? 0)))))))),
     h("h2", {}, "Who trusts whom"), h("p", { className: "soft" }, "Each row is one villager's view, from -5 to +5, updated every night."),
     h("div", { className: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Trust in"), vs.map((v) => h("th", {}, v.name)))), h("tbody", {}, vs.map((v) => h("tr", {}, h("td", {}, dot(v.id), ` ${v.name}`), vs.map((o) => h("td", {}, o === v ? "" : v.mind.relationships[o.id] ? trust(v.mind.relationships[o.id].trust) : h("span", { className: "soft" }, "?")))))))),
     h("h2", {}, "Customs"),
@@ -215,7 +220,7 @@ const keeperView = () => loaded(async () => [await api("usage"), await api("invi
   return [
     h("h2", {}, "Running the village"),
     h("p", { className: "soft" }, "This world saves itself after every turn. Go to Worlds to save a copy, start a new one or open another."),
-    h("div", { className: "row" }, h("button", { className: "main", disabled: state.status === "empty", onclick: () => api("control", { paused: running }) }, running ? "Pause" : "Start"),
+    h("div", { className: "row" }, h("button", { className: "main", disabled: ["empty", "ended"].includes(state.status), onclick: () => api("control", { paused: running }) }, running ? "Pause" : "Start"),
       state.status === "paused" && h("button", { className: "plain", onclick: () => api("control", { step: true }) }, "Take one turn")),
     h("label", { className: "tight" }, "One villager takes a turn", h("select", { onchange: (e) => api("control", { pace: Number(e.target.value) }) }, pace.map(([s, l]) => h("option", { value: s, selected: s === state.pace }, l)))),
     h("p", {}, `Today, all worlds: about $${u.usd.toFixed(2)}${b.dailyUsd ? ` of $${b.dailyUsd}` : ""}, ${count(u.tokens)}${b.dailyTokens ? ` of ${count(b.dailyTokens)}` : ""} tokens, ${count(u.calls)} calls.`),

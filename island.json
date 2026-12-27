@@ -20,14 +20,14 @@
   "hungerPerTurn": 4,
   "carryLimit": 12,
   "buildings": {
-    "campfire": { "shape": "fire", "needs": { "wood": 3 }, "about": "a place to gather after dark" },
-    "hut": { "shape": "house", "needs": { "wood": 4, "clay": 2 }, "restBonus": 20, "about": "resting beside it restores more energy" },
+    "campfire": { "shape": "fire", "needs": { "wood": 3 }, "light": true, "warm": true, "about": "a place to gather after dark" },
+    "hut": { "shape": "house", "needs": { "wood": 4, "clay": 2 }, "restBonus": 20, "shelters": 3, "about": "resting beside it restores more energy" },
     "garden": { "shape": "garden", "needs": { "wood": 2, "clay": 3 }, "regrow": { "fruit": 1 }, "about": "fruit grows back faster across the island" },
     "boat": { "shape": "boat", "needs": { "wood": 6 }, "regrow": { "fish": 1 }, "about": "fish are easier to come by" },
-    "workshop": { "shape": "house", "needs": { "wood": 5, "stone": 3 }, "about": "a shared room for making things" },
-    "library": { "shape": "hall", "needs": { "wood": 6, "stone": 4 }, "about": "a home for what the village has learned" },
-    "hall": { "shape": "hall", "needs": { "wood": 8, "stone": 6, "clay": 4 }, "about": "large enough for everyone" },
-    "tower": { "shape": "tower", "needs": { "stone": 9, "wood": 3 }, "about": "seen from everywhere on the island" },
+    "workshop": { "shape": "house", "needs": { "wood": 5, "stone": 3 }, "shelters": 3, "about": "a shared room for making things" },
+    "library": { "shape": "hall", "needs": { "wood": 6, "stone": 4 }, "shelters": 4, "about": "a home for what the village has learned" },
+    "hall": { "shape": "hall", "needs": { "wood": 8, "stone": 6, "clay": 4 }, "shelters": 12, "about": "large enough for everyone" },
+    "tower": { "shape": "tower", "needs": { "stone": 9, "wood": 3 }, "shelters": 4, "light": true, "about": "seen from everywhere on the island" },
     "monument": { "shape": "monument", "needs": { "stone": 5 }, "about": "it means whatever its builders say it means" }
   },
   "blocks": {
@@ -65,5 +65,35 @@
       "sprinkler": { "needs": { "stone": 2, "clay": 1 }, "makes": 1, "color": "#3f8fb5", "part": "grow", "atMost": 1, "about": "makes what this place offers come back faster while it has power; 1 counts at a place" },
       "heater": { "needs": { "stone": 2, "clay": 1 }, "makes": 1, "color": "#c9643c", "part": "heat", "restBonus": 20, "about": "resting here restores more energy while it has power" }
     }
-  }
+  },
+  "danger": {
+    "nightRounds": 3,
+    "quietNights": 1,
+    "creaturesPerAdult": 0.35,
+    "creaturesPerDay": 0.1,
+    "mostCreatures": 7,
+    "cold": 5,
+    "morningHealth": 25,
+    "bareHands": 6,
+    "roomCells": 8,
+    "creatures": {
+      "wolf": { "shape": "wolf", "color": "#6d7278", "health": 28, "damage": 15, "often": 4, "drops": { "hide": 2, "bone": 1, "meat": 1 }, "about": "fast and strong" },
+      "boar": { "shape": "boar", "color": "#6b4a36", "health": 36, "damage": 11, "often": 3, "drops": { "hide": 1, "bone": 1, "meat": 3 }, "about": "tough, with plenty of meat" },
+      "zombie": { "shape": "zombie", "color": "#7f9a6a", "health": 48, "damage": 20, "often": 2, "fromDay": 3, "fearsLight": true, "drops": { "bone": 3 }, "about": "hits hardest, but stays away from light" }
+    },
+    "materials": { "hide": {}, "bone": {}, "meat": { "food": 40 } },
+    "gear": {
+      "club": { "slot": "weapon", "needs": { "wood": 2 }, "damage": 14, "uses": 10 },
+      "spear": { "slot": "weapon", "needs": { "wood": 2, "stone": 1 }, "damage": 20, "uses": 10 },
+      "bow": { "slot": "weapon", "needs": { "wood": 2, "hide": 1 }, "damage": 18, "uses": 12, "cover": 0.5 },
+      "axe": { "slot": "weapon", "needs": { "wood": 1, "stone": 2, "bone": 1 }, "damage": 28, "uses": 14 },
+      "leathers": { "slot": "armor", "needs": { "hide": 3 }, "guard": 5, "uses": 12 },
+      "bonemail": { "slot": "armor", "needs": { "hide": 1, "bone": 4 }, "guard": 9, "uses": 16 },
+      "shield": { "slot": "shield", "needs": { "wood": 2, "hide": 1 }, "guard": 4, "uses": 10 },
+      "cloak": { "slot": "clothes", "needs": { "hide": 2 }, "warm": 4, "uses": 15 },
+      "hat": { "slot": "hat", "needs": { "hide": 1 }, "warm": 2, "uses": 15 },
+      "bandage": { "slot": "medicine", "needs": { "hide": 1 }, "heals": 35, "uses": 1 }
+    }
+  },
+  "family": { "food": 4, "grownAfterDays": 3, "daysBetween": 3, "mostVillagers": 12 }
 }

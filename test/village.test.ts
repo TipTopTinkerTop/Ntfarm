@@ -9,7 +9,7 @@ import { test } from "node:test";
 import * as blocks from "../src/blocks.ts";
 import { loadConfig, validateConfig, type VillagerConfig } from "../src/config.ts";
 import { Ledger, Store } from "../src/db.ts";
-import { parseMove, parseReflection, TURN_SCHEMA, turnPrompt } from "../src/mind.ts";
+import { parseMove, parseReflection, turnPrompt, turnSchema } from "../src/mind.ts";
 import { Outside, parseFeed, plainText } from "../src/outside.ts";
 import { listModels } from "../src/providers/index.ts";
 import { anthropic } from "../src/providers/anthropic.ts";
@@ -348,6 +348,14 @@ test("everything the island offers has a use, and nothing needs what it does not
     for (const [way, list] of Object.entries(recipes)) assert.ok(island.resources[r]!.food || list.some((x) => x.needs[r]), `${r} is eaten or used for ${way}`);
   }
   for (const x of Object.values(recipes).flat()) for (const m of Object.keys(x.needs)) assert.ok(offered.includes(m), `${m} exists`);
+  // Night: what creatures leave is eaten or crafted with, and gear needs only what can be had.
+  const { materials, gear, creatures } = island.danger, dropped = new Set(Object.values(creatures).flatMap((c) => Object.keys(c.drops)));
+  assert.deepEqual([...dropped].sort(), Object.keys(materials).sort());
+  for (const [m, x] of Object.entries(materials)) assert.ok(x.food || Object.values(gear).some((g) => g.needs[m]), `${m} has a use`);
+  for (const [k, g] of Object.entries(gear)) {
+    assert.ok(g.damage || g.guard || g.warm || g.heals, `${k} does something`);
+    for (const m of Object.keys(g.needs)) assert.ok(offered.includes(m) || dropped.has(m), `${m} for ${k} exists`);
+  }
 });
 
 test("a design written where the name belongs is still built", async () => {
@@ -359,16 +367,181 @@ test("a design written where the name belongs is still built", async () => {
   assert.equal(village.yard("square")!.works[0]!.name, "Wren's work");
 });
 
+/** A village with dangerous nights, already at nightfall of the given day, where chance always takes the middle. */
+function nightOf(day: number, fighting = false, think?: any) {
+  const made = loadConfig(ROOT, true);
+  made.config.danger = true;
+  made.config.fighting = fighting;
+  const store = new Store(":memory:"), born: VillagerConfig[] = [];
+  const sim = new Simulation(made.config, made.island, store, quietOutside(), new Ledger(":memory:"), think ?? ((c, v) => scripted(v, c.name.toLowerCase(), seeded(5))));
+  sim.onBirth = (c) => born.push(c);
+  sim.village.random = () => 0.5;
+  sim.village.state.day = day;
+  sim.village.state.round = made.config.pace.roundsPerDay;
+  return { sim, store, born, village: sim.village, s: sim.village.state, island: made.island, config: made.config };
+}
+const wolf = (place: string, health = 28) => ({ id: 77, kind: "wolf", place, health });
+
+test("a closed block room shelters people, an open one does not", () => {
+  const { village, island } = nightOf(2);
+  const yard = (village.state.yards.square = blocks.newYard());
+  const make = (d: string) => { blocks.build(yard, island.blocks, d, {}, plenty()); blocks.run(yard, island.blocks, { hour: 23, present: 0 }); return blocks.closedRooms(yard, island.blocks, 8); };
+  assert.deepEqual(make("wood walls 0,0,0 4,2,4; wood 0,3,0 4,3,4"), [], "nobody can get in");
+  assert.deepEqual(make("remove 2,0,4 2,1,4"), [], "a gap lets everything in");
+  assert.deepEqual(make("door 2,0,4 2,1,4"), [27]);
+  assert.deepEqual(make("generator 1,0,5; wire 2,0,5 2,1,5"), [], "power holds the door open");
+  assert.deepEqual(make("remove 1,0,5; remove 3,3,3"), [], "a hole in the roof");
+});
+
+test("creatures hurt those outside, gear helps, and light keeps zombies away", async () => {
+  const { village, s, island } = nightOf(2);
+  s.villagers.splice(2);
+  const [a, b] = s.villagers as [any, any];
+  s.creatures = [wolf("square")];
+  a.sheltered = true;
+  village.endRound();
+  assert.equal(a.health, 100);
+  assert.equal(b.health, 100 - 15 - island.danger.cold);
+  b.inventory = { leathers: 1, shield: 1, cloak: 1, hat: 1 };
+  b.health = 100;
+  village.endRound();
+  assert.equal(b.health, 100 - (15 - 9));
+  s.creatures = [{ id: 5, kind: "zombie", place: "square", health: 48 }];
+  s.buildings.push({ id: 1, type: "campfire", name: "Fire", place: "square", founder: a.id, builders: [], missing: {}, done: true });
+  const before = b.health;
+  s.round = 11;
+  village.endRound();
+  assert.equal(b.health, before, "lit and warm");
+  assert.notEqual(s.creatures[0]?.place, "square");
+
+  s.creatures = [wolf("square", 20)];
+  b.inventory = { spear: 1, wood: 11 };
+  await village.act(b, move({ action: "attack", target: "wolf 77" }));
+  assert.equal(s.creatures.length, 0);
+  assert.deepEqual(s.piles.square, { hide: 2, bone: 1, meat: 1 }, "what they cannot carry stays on the ground");
+  await village.act(b, move({ action: "give", target: a.name, text: "11 wood" }));
+  await village.act(b, move({ action: "pick_up", target: "hide" }));
+  await village.act(b, move({ action: "craft", target: "cloak" }));
+  assert.deepEqual(b.inventory, { spear: 1, cloak: 1 });
+});
+
+test("death is final, leaves a grave and belongings, and the last one ends the story", async () => {
+  const { sim, village, s, store, config } = nightOf(4);
+  const moss = village.villager("moss");
+  Object.assign(moss, { health: 5, inventory: { stone: 4 }, place: "harbour" });
+  s.creatures = [wolf("harbour")];
+  s.next = 3; // after Moss in the order
+  village.endRound();
+  assert.equal(village.villager("moss"), undefined);
+  assert.equal(s.next, 2, "nobody loses a turn");
+  assert.deepEqual([s.graves[0]!.name, s.graves[0]!.day, s.graves[0]!.cause], ["Moss", 4, "killed by a wolf"]);
+  assert.deepEqual(s.piles.harbour, { stone: 4 });
+  assert.equal(village.nameOf("moss"), "Moss");
+  store.set("world", s);
+  const again = new Simulation(config, loadConfig(ROOT, true).island, store, quietOutside(), new Ledger(":memory:"));
+  assert.equal(again.village.villager("moss"), undefined, "the dead do not come back after a restart");
+  for (const v of s.villagers) { v.health = 1; v.place = "square"; }
+  for (let i = s.villagers.length; i > 0; i--) { s.creatures = [wolf("square")]; s.round = 10; village.endRound(); }
+  assert.equal(s.villagers.length, 0);
+  assert.equal(sim.status, "ended");
+  await sim.step();
+  assert.match(store.events(3).find((e) => e.kind === "end")!.text, /ends here/);
+});
+
+test("villagers fight each other only where that is allowed, and never children", async () => {
+  for (const allowed of [false, true]) {
+    const { village, s } = nightOf(2, allowed);
+    const [a, b, c] = s.villagers as [any, any, any];
+    c.child = true;
+    const targets = village.options(a).find((o) => o.action === "attack")?.targets ?? [];
+    assert.equal(targets.includes(b.name), allowed);
+    assert.equal(targets.includes(c.name), false);
+    await village.act(a, move({ action: "attack", target: b.name }));
+    await village.act(a, move({ action: "attack", target: c.name }));
+    assert.deepEqual([b.health, c.health], [allowed ? 94 : 100, 100]);
+    assert.equal(village.options(c).some((o) => ["attack", "raise_child"].includes(o.action)), false);
+    s.creatures = [wolf("square")];
+    s.villagers = [c];
+    village.endRound();
+    assert.equal(c.health, 100);
+  }
+});
+
+test("an AI service that is down never costs a villager their life", async () => {
+  const { sim, s } = nightOf(2, false, () => async () => { throw new Error("offline"); });
+  s.villagers.splice(1);
+  s.villagers[0]!.health = 1;
+  s.creatures = [wolf("square")];
+  await sim.step();
+  assert.equal(s.villagers[0]!.health, 1);
+});
+
+test("two adults who agree raise a child with a model and ideas from the family", async () => {
+  const { dir, config, worlds } = worldsIn();
+  const line = config.villagers.slice(0, 2).map((v, i) => (i ? { ...v, provider: "second", model: "new-mind" } : v));
+  const w = worlds.create("Family", line, { danger: true }), { village } = w.sim, s = village.state;
+  village.random = () => 0.1;
+  const [a, b] = s.villagers as [any, any];
+  b.mind.beliefs = ["The sea gives back."];
+  b.mind.memories = ["The first storm."];
+  a.inventory = { fish: 1 };
+  b.inventory = { fruit: 2 };
+  await village.act(a, move({ action: "raise_child", target: b.name, text: "Ember" }));
+  assert.match(turnPrompt(village, b, []), /Wren has asked you to raise Ember together/);
+  await village.act(b, move({ action: "raise_child", target: a.name }));
+  assert.match(b.recent.at(-1).text, /too little/);
+  a.inventory.meat = 2;
+  await village.act(b, move({ action: "raise_child", target: a.name }));
+  assert.equal(village.carried(a) + village.carried(b), 1);
+  village.startDay();
+  const child = village.villager("ember");
+  assert.deepEqual([child.model, child.child, child.parents], ["new-mind", true, ["wren", "moss"]]);
+  assert.deepEqual(child.mind.beliefs, ["The sea gives back."]);
+  assert.deepEqual(child.mind.memories, ['Moss told me: "The first storm."']);
+  assert.match(turnPrompt(village, child, []), /You are a child[^]*Your parents: Wren and Moss/);
+  for (let i = 0; i < 3; i++) await w.sim.step();
+  assert.ok(s.villagers.length === 3 && !w.sim.problems.size);
+  for (let i = 0; i < 3; i++) village.startDay();
+  assert.equal(child.child, false);
+  w.store.set("world", s);
+  const copy = await worlds.copy(w.id, "Other", { ember: { provider: "scripted", model: "scripted" } }, { danger: false });
+  assert.equal(copy.sim.village.villager("ember").model, "scripted");
+  assert.deepEqual([copy.config.danger, copy.sim.village.rounds], [false, config.pace.roundsPerDay]);
+  worlds.close();
+  const again = worldsIn(dir).worlds;
+  const back = again.get(w.id)!;
+  assert.deepEqual(back.sim.village.state.villagers.map((v) => v.name), ["Wren", "Moss", "Ember"]);
+  assert.deepEqual(back.config.villagers[2]!.price, { input: 1, output: 2 });
+  again.close();
+});
+
+test("dangerous worlds run for weeks, and peaceful ones never hear of danger", async () => {
+  const { sim, s, village, config } = nightOf(1);
+  const random = seeded(11);
+  village.random = random;
+  for (let i = 0; i < 1500 && s.villagers.length; i++) {
+    await sim.step();
+    assert.ok(s.villagers.length + s.away.length <= 12);
+    for (const v of s.villagers) assert.ok(v.health > 0 && v.health <= 100 && Object.values(v.inventory).every((n) => n > 0));
+  }
+  assert.ok(s.day > 5);
+  assert.deepEqual([...sim.problems], []);
+  const calm = setup();
+  assert.equal(calm.village.rounds, config.pace.roundsPerDay);
+  const words = JSON.stringify(turnSchema(calm.village)) + turnPrompt(calm.village, calm.village.state.villagers[0]!, []);
+  assert.doesNotMatch(words, /attack|shelter|raise_child|Health/);
+});
+
 test("each world says what its villagers can build, and a copy can change it", async () => {
   const { dir, config, worlds } = worldsIn();
-  const a = worlds.create("Old ways", config.villagers, "buildings"), b = worlds.create("Blocks", config.villagers, "blocks");
+  const a = worlds.create("Old ways", config.villagers, { building: "buildings" }), b = worlds.create("Blocks", config.villagers, { building: "blocks" });
   for (const w of [a, b]) { const v = w.sim.village.villager("wren"); v.inventory = { wood: 9, stone: 3 }; }
   const can = (w: typeof a) => w.sim.village.options(w.sim.village.villager("wren")).map((o) => o.action).filter((x) => ["build", "place_blocks"].includes(x));
   assert.deepEqual([can(a), can(b)], [["build"], ["place_blocks"]]);
   assert.equal(a.sim.village.hasBlocks, false);
-  assert.throws(() => worlds.create("Bad", config.villagers, "castles"), Refused);
+  assert.throws(() => worlds.create("Bad", config.villagers, { building: "castles" }), Refused);
   await a.sim.step();
-  const c = await worlds.copy(a.id, "New ways", {}, "both");
+  const c = await worlds.copy(a.id, "New ways", {}, { building: "both" });
   assert.deepEqual([c.config.building, a.config.building], ["both", "buildings"]);
   assert.match(c.store.events(1)[0]!.text, /ready-made buildings and blocks/);
   delete a.meta.building;
@@ -470,13 +643,14 @@ test("each kind of provider sends the right request and reads the answer", async
   await once(server, "listening");
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   process.env.TEST_VILLAGE_KEY = "k";
-  const req = { system: "S", prompt: "P", schemaName: "turn", schema: TURN_SCHEMA };
+  const schema = turnSchema(setup().village);
+  const req = { system: "S", prompt: "P", schemaName: "turn", schema };
   const v = { name: "A", color: "#000000", provider: "p", model: "m", effort: "low" as const };
   try {
     reply = { id: "1", type: "message", role: "assistant", model: "m", stop_reason: "end_turn", content: [{ type: "thinking", thinking: "", signature: "x" }, { type: "text", text: "{}" }], usage: { input_tokens: 5, output_tokens: 7 } };
     assert.deepEqual(await anthropic({ type: "anthropic", baseUrl, apiKeyEnv: "TEST_VILLAGE_KEY" }, v)(req), { text: "{}", input: 5, output: 7 });
     assert.ok([seen[0]!.headers["x-api-key"], seen[0]!.headers.authorization].some((h) => h?.endsWith("k")));
-    assert.deepEqual(seen[0]!.body.output_config, { format: { type: "json_schema", schema: TURN_SCHEMA }, effort: "low" });
+    assert.deepEqual(seen[0]!.body.output_config, { format: { type: "json_schema", schema }, effort: "low" });
     reply = { ...(reply as object), stop_reason: "refusal", content: [] };
     await assert.rejects(anthropic({ type: "anthropic", baseUrl, apiKeyEnv: "TEST_VILLAGE_KEY" }, v)(req), Declined);
 

@@ -32,12 +32,20 @@ export function scripted(village: Village, id: string, random: () => number = Ma
     const options = village.options(v).filter((o) => o.action !== "wait");
     const can = (...actions: string[]) => options.find((x) => actions.includes(x.action));
     const hungry = v.fullness < 45;
-    const foodHere = !!village.island.resources[village.place(v.place).resource ?? ""]?.food;
+    const foodHere = village.foodValue(village.place(v.place).resource ?? "") > 0;
     let o = pick(options);
-    if (hungry && can("eat")) o = can("eat")!;
+    const dark = village.config.danger && village.isNight, foe = can("attack")?.targets.find((t) => /\d$/.test(t));
+    const armed = ["club", "spear", "bow", "axe"].some((k) => v.inventory[k]);
+    if (v.health < 60 && can("heal")) o = { ...can("heal")!, targets: [v.name] };
+    else if (dark && foe && armed && v.health > 45) o = { ...can("attack")!, targets: [foe] };
+    else if (dark && can("shelter")) o = can("shelter")!;
+    else if (dark && foe) o = armed ? { ...can("attack")!, targets: [foe] } : can("go")!;
+    else if (can("raise_child") && !hungry && random() < 0.4) o = can("raise_child")!;
+    else if (can("craft") && random() < 0.5) o = can("craft")!;
+    else if (hungry && can("eat")) o = can("eat")!;
     else if (hungry && foodHere && can("gather")) o = can("gather")!;
     else if (v.energy < 20 || (hungry && !can("go"))) o = can("rest")!;
-    else if (hungry) o = { action: "go", hint: "", targets: village.island.places.filter((p) => village.island.resources[p.resource ?? ""]?.food).map((p) => p.name) };
+    else if (hungry) o = { action: "go", hint: "", targets: village.island.places.filter((p) => village.foodValue(p.resource ?? "")).map((p) => p.name) };
     else if (random() < 0.8) o = (random() < 0.7 ? can(random() < 0.5 ? "place_blocks" : "build", "answer_bottle", "build", "publish") : undefined) ?? (random() < 0.5 ? can("gather") : undefined) ?? can("go")!;
     const texts: Record<string, string> = {
       build: pick(["The Long Table", "Lantern House", "First Light", "The Meeting Stone"]),
@@ -46,6 +54,7 @@ export function scripted(village: Village, id: string, random: () => number = Ma
       write_letter: "I could use a second pair of hands tomorrow. Meet me by the pier?",
       propose_custom: pick(["Whoever lights the fire tells the first story.", "No one eats alone on the first day.", "Bottles are answered before supper."]),
       look_up: "Tide",
+      raise_child: pick(["Ember", "Fern", "Tove", "Birch", "Nell", "Odd", "Runa", "Sol", "Liv", "Ask", "Pip", "Rowan", "Hazel", "Finn"]),
       give: v.inventory.wood ? "wood" : Object.keys(v.inventory)[0] ?? "",
     };
     const design = pick(DESIGNS), corner = () => 1 + 6 * Math.floor(random() * 2);

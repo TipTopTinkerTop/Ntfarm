@@ -33,6 +33,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .label.villager { pointer-events: auto; cursor: pointer; border: 0; padding: 0; background: none; z-index: 2; display: grid; justify-items: center; gap: 4px; }
 .label.villager span { background: #12303a; padding: 2px 8px 3px; border-radius: 6px; border-bottom: 3px solid var(--c); text-shadow: none; }
 .label.villager p { background: #fff; color: #12303a; text-shadow: none; white-space: normal; text-align: left; width: max-content; max-width: 210px; padding: 7px 10px; border-radius: 10px 10px 10px 2px; }
+.label.villager.hurt span::before { content: "✚ "; color: #ff8d7a; }
 .label.villager.thinking span::after { content: " …"; }
 #hud { position: absolute; left: 20px; top: 16px; color: #fff; text-shadow: 0 1px 3px #0b2228aa, 0 0 14px #0b222866; pointer-events: none; max-width: calc(100% - 40px); }
 #hud h1 { font-size: 2.4rem; font-weight: 700; }
@@ -122,6 +123,7 @@ button.danger { color: var(--warn); }
 .options legend { font-family: inherit; font-weight: 700; padding: 0 0 8px; }
 .options label { display: flex; gap: 10px; align-items: baseline; cursor: pointer; }
 .options label > span { display: grid; }
+.options fieldset { border: 0; margin: 0; padding: 0 0 0 26px; }
 .design { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 
 body.paper { height: auto; }
