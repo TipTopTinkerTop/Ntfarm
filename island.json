@@ -1,0 +1,33 @@
+{
+  "hours": { "from": 6, "to": 22 },
+  "places": [
+    { "id": "square", "name": "Village Square", "x": 0, "z": 3, "about": "The open middle of the island, where paths meet. The printing press stands here.", "has": ["press"] },
+    { "id": "harbour", "name": "Harbour", "x": 27, "z": -9, "about": "A short pier over deep water.", "resource": "fish" },
+    { "id": "beach", "name": "Driftwood Beach", "x": 19, "z": 21, "about": "A clay-edged beach where the current brings bottles from far away.", "resource": "clay", "has": ["bottles"] },
+    { "id": "meadow", "name": "Fruit Meadow", "x": -7, "z": 25, "about": "Berry bushes and old fruit trees in long grass.", "resource": "fruit" },
+    { "id": "grove", "name": "Pine Grove", "x": -25, "z": 11, "about": "Tall pines, quiet and shaded.", "resource": "wood" },
+    { "id": "quarry", "name": "Quarry", "x": -21, "z": -15, "about": "A stepped cut in grey rock.", "resource": "stone" },
+    { "id": "lookout", "name": "Lookout", "x": 5, "z": -23, "about": "The highest point, with a radio mast that picks up the outside world.", "has": ["radio"] }
+  ],
+  "resources": {
+    "fish": { "food": 35, "max": 12, "regrow": 2 },
+    "fruit": { "food": 25, "max": 14, "regrow": 2 },
+    "wood": { "max": 20, "regrow": 2 },
+    "stone": { "max": 24, "regrow": 1 },
+    "clay": { "max": 16, "regrow": 1 }
+  },
+  "gatherAmount": 3,
+  "hungerPerTurn": 4,
+  "carryLimit": 12,
+  "buildings": {
+    "campfire": { "shape": "fire", "needs": { "wood": 3 }, "about": "a place to gather after dark" },
+    "hut": { "shape": "house", "needs": { "wood": 4, "clay": 2 }, "restBonus": 20, "about": "resting beside it restores more energy" },
+    "garden": { "shape": "garden", "needs": { "wood": 2, "clay": 3 }, "regrow": { "fruit": 1 }, "about": "fruit grows back faster across the island" },
+    "boat": { "shape": "boat", "needs": { "wood": 6 }, "regrow": { "fish": 1 }, "about": "fish are easier to come by" },
+    "workshop": { "shape": "house", "needs": { "wood": 5, "stone": 3 }, "about": "a shared room for making things" },
+    "library": { "shape": "hall", "needs": { "wood": 6, "stone": 4 }, "about": "a home for what the village has learned" },
+    "hall": { "shape": "hall", "needs": { "wood": 8, "stone": 6, "clay": 4 }, "about": "large enough for everyone" },
+    "tower": { "shape": "tower", "needs": { "stone": 9, "wood": 3 }, "about": "seen from everywhere on the island" },
+    "monument": { "shape": "monument", "needs": { "stone": 5 }, "about": "it means whatever its builders say it means" }
+  }
+}

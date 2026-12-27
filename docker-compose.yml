@@ -1,0 +1,28 @@
+services:
+  village:
+    build: .
+    restart: unless-stopped
+    # Reachable from this machine only. Put an HTTPS proxy in front to share it.
+    ports: ["127.0.0.1:4600:4600"]
+    env_file: [{ path: .env, required: false }]
+    environment:
+      HOST: 0.0.0.0
+      PORT: "4600"
+      DATA_DIR: /data
+      PRIVATE_AI_URL: ${PRIVATE_AI_URL:-http://ollama:11434/v1}
+    volumes:
+      - village:/data
+      - ./village.config.json:/app/village.config.json:ro
+
+  # Your own models on the same machine: docker compose --profile local up -d
+  ollama:
+    image: ollama/ollama
+    profiles: [local]
+    restart: unless-stopped
+    environment:
+      OLLAMA_CONTEXT_LENGTH: "16384"
+    volumes: [models:/root/.ollama]
+
+volumes:
+  village:
+  models:

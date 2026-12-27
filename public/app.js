@@ -1,0 +1,292 @@
+import { createScene } from "/scene.js";
+
+const $ = (id) => document.getElementById(id);
+/** Builds elements. Text always goes in as text, never as HTML: much of it comes from models and strangers. */
+function h(tag, props = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props ?? {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "color") el.style.setProperty("--c", v);
+    else if (k in el && k !== "list") el[k] = v;
+    else el.setAttribute(k, v);
+  }
+  el.append(...children.flat().filter((c) => c !== null && c !== undefined && c !== false));
+  return el;
+}
+async function api(path, body) {
+  const res = await fetch(`/api/${path}`, body ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : {});
+  const data = await res.json();
+  if (!res.ok) throw Object.assign(new Error(data.error ?? "Something went wrong."), { status: res.status });
+  return data;
+}
+
+let state, island, scene, events = [], moreEvents = true;
+let tab = "story", chosen = null, detail = null, dayIndex = null, showThoughts = true;
+const TABS = [["story", "Story"], ["people", "Villagers"], ["compare", "Compare"], ["paper", "Paper"], ["bottles", "Bottles"], ["keeper", "Keeper"]];
+
+const clock = (x) => `${String(Math.floor(x)).padStart(2, "0")}:${String(Math.round((x % 1) * 60)).padStart(2, "0")}`;
+const find = (id) => state.villagers.find((v) => v.id === id) ?? state.away.find((v) => v.id === id);
+const nameOf = (id) => find(id)?.name ?? id;
+const placeName = (id) => island.places.find((p) => p.id === id)?.name ?? id;
+const things = (o) => Object.entries(o).map(([k, n]) => `${n} ${k}`).join(", ");
+const dot = (id) => h("span", { className: "dot", color: find(id)?.color ?? "#8aa" });
+const signed = (n) => (n > 0 ? `+${n}` : String(n));
+const trust = (n) => h("span", { className: `trust ${n > 0 ? "up" : n < 0 ? "down" : ""}` }, signed(n));
+const when = (ts) => new Date(ts).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+const count = (n) => n.toLocaleString();
+
+const STATUS = {
+  running: "", paused: "The village is paused.", budget: "Today's budget is used up. The village wakes again at midnight UTC.",
+  unwatched: "Waiting for someone to watch.", empty: "Nobody has arrived yet: no villager has a working AI provider.", trouble: "None of the villagers can reach their AI model right now.",
+};
+function drawHud() {
+  document.title = `${state.villageName}, day ${state.day}`;
+  $("village-name").textContent = state.villageName;
+  $("clock").textContent = `Day ${state.day}, ${state.round >= state.roundsPerDay ? "night" : clock(state.hour)}`;
+  $("status").textContent = [state.demo && "Demo: these villagers follow a script. No AI is running.", STATUS[state.status]].filter(Boolean).join(" ");
+}
+function drawTabs() {
+  $("tabs").replaceChildren(...TABS.filter(([k]) => k !== "keeper" || state.role === "keeper").map(([k, label]) =>
+    h("button", { role: "tab", id: `tab-${k}`, "aria-selected": String(tab === k), "aria-controls": "content", onclick: () => open(k) }, label)));
+  $("content").setAttribute("aria-labelledby", `tab-${tab}`);
+}
+function open(next) {
+  tab = next;
+  if (next === "people") chosen = null;
+  drawTabs();
+  $("content").scrollTop = 0;
+  draw();
+}
+
+// Story
+function eventView(e) {
+  if (!e.actor) return h("div", { className: "event village" }, h("p", {}, e.text));
+  const who = h("strong", {}, nameOf(e.actor));
+  const line = {
+    say: () => [who, `: “${e.text}”`],
+    thought: () => [`${nameOf(e.actor)} thinks: ${e.text}`],
+    letter: () => [who, ` wrote privately to ${nameOf(e.data.to)}: “${e.text}”`],
+    bottle_reply: () => [who, ` answered ${e.data.sender}'s bottle: “${e.text}”`],
+    diary: () => [who, `, in their diary: “${e.text}”`],
+  }[e.kind]?.() ?? [who, ` ${e.text}`];
+  return h("div", { className: `event ${e.kind}` }, dot(e.actor), h("div", {}, h("p", {}, ...line),
+    e.kind === "outside" && e.data?.found && h("details", {}, h("summary", {}, "What they heard"), h("p", { className: "small" }, e.data.found)),
+    e.kind === "publish" && h("details", {}, h("summary", {}, "Read it"), h("p", {}, e.data.body))));
+}
+function storyView() {
+  const shown = events.filter((e) => showThoughts || e.kind !== "thought");
+  const out = [];
+  let moment = "";
+  for (const e of shown) {
+    const m = `Day ${e.day}, ${clock(e.hour)}`;
+    if (m !== moment) out.push(h("p", { className: "moment" }, (moment = m)));
+    out.push(eventView(e));
+  }
+  return h("div", { className: "stack" },
+    h("label", { className: "row" }, h("input", { type: "checkbox", checked: showThoughts, onchange: (x) => { showThoughts = x.target.checked; draw(); } }), "Show private thoughts"),
+    shown.length ? out : h("p", {}, "Nothing has happened yet."),
+    moreEvents && events.length > 0 && h("button", { className: "plain", onclick: async () => {
+      const older = await api(`events?before=${events.at(-1).id}`);
+      moreEvents = older.length === 120;
+      events.push(...older);
+      draw();
+    } }, "Show earlier"));
+}
+
+// Villagers
+const gauge = (label, n) => { const bar = h("i"); bar.style.setProperty("--v", `${n}%`); return h("div", { className: "gauge" }, label, bar, String(n)); };
+function peopleView() {
+  if (chosen) return personView();
+  return h("div", {}, state.villagers.map((v) => h("button", { className: "person", onclick: () => pick(v.id) }, dot(v.id), h("span", { className: "tight" },
+    h("span", { className: "row between" }, h("strong", {}, v.name), h("span", { className: "soft small" }, v.model)),
+    h("span", {}, v.mind.identity), h("span", { className: "soft small" }, `${v.mind.mood}, at the ${placeName(v.place)}`)))),
+  state.waiting.map((w) => h("div", { className: "person" }, h("span", { className: "dot", color: w.color }), h("span", { className: "tight" }, h("strong", {}, w.name), h("span", { className: "soft small" }, `${w.model} has not arrived yet${w.reason ? `: ${w.reason}` : ""}`)))));
+}
+async function pick(id) {
+  chosen = id;
+  tab = "people";
+  detail = null;
+  dayIndex = null;
+  drawTabs();
+  $("content").scrollTop = 0;
+  scene?.follow(id);
+  await loadDetail();
+}
+async function loadDetail() {
+  const id = chosen;
+  const got = await api(`villagers/${encodeURIComponent(id)}`);
+  if (chosen === id) { detail = got; draw(); }
+}
+/** Lists what is held now, marks what is new since the previous night, and shows what was let go. */
+function changes(title, now, before) {
+  const gone = before ? before.filter((x) => !now.includes(x)) : [];
+  return h("section", { className: "tight" }, h("h3", {}, title), now.length + gone.length
+    ? h("ul", { className: "plain" }, now.map((x) => h("li", { className: before && !before.includes(x) ? "new" : "" }, x)), gone.map((x) => h("li", { className: "gone" }, x)))
+    : h("p", { className: "soft" }, "Nothing yet."));
+}
+function personView() {
+  const v = state.villagers.find((x) => x.id === chosen);
+  if (!v) { chosen = null; return peopleView(); }
+  const snaps = detail?.snapshots ?? [];
+  const i = dayIndex ?? snaps.length - 1;
+  const mind = snaps[i]?.mind ?? v.mind, before = snaps[i - 1]?.mind;
+  const latest = i === snaps.length - 1;
+  return h("div", { className: "stack" },
+    h("button", { className: "link", onclick: () => { chosen = null; draw(); } }, "All villagers"),
+    h("div", { className: "tight" }, h("h2", {}, dot(v.id), ` ${v.name}`), h("p", { className: "soft" }, `Runs on ${v.model}. At the ${placeName(v.place)}, carrying ${things(v.inventory) || "nothing"}.`)),
+    h("div", { className: "tight" }, gauge("Fullness", v.fullness), gauge("Energy", v.energy)),
+    snaps.length > 1 && h("label", { className: "tight" }, h("span", {}, `Mind after day ${snaps[i].day}${latest ? ", the latest" : ""}`),
+      h("input", { type: "range", id: "day", min: 0, max: snaps.length - 1, value: i, oninput: (e) => { dayIndex = Number(e.target.value); draw(); $("day")?.focus(); } }),
+      before && h("span", { className: "soft small" }, "Shaded: new since the night before. Struck through: let go.")),
+    h("section", { className: "tight" }, h("h3", {}, "Who they say they are"), h("p", {}, mind.identity), h("p", { className: "soft" }, `Mood: ${mind.mood}`)),
+    changes("Beliefs", mind.beliefs, before?.beliefs),
+    changes("Goals", mind.goals, before?.goals),
+    h("section", { className: "tight" }, h("h3", {}, "How they see the others"), Object.keys(mind.relationships).length
+      ? h("ul", { className: "plain" }, Object.entries(mind.relationships).map(([id, r]) => {
+        const was = before?.relationships[id]?.trust;
+        return h("li", {}, h("strong", {}, nameOf(id)), " ", trust(r.trust), was !== undefined && was !== r.trust && h("span", { className: "soft small" }, ` was ${signed(was)}`), h("br"), r.note);
+      })) : h("p", { className: "soft" }, "They have not formed a view yet.")),
+    changes("Lasting memories", mind.memories, before?.memories),
+    mind.diary && h("section", { className: "tight" }, h("h3", {}, "Diary"), h("p", {}, mind.diary)),
+    detail && latest && h("details", {}, h("summary", {}, "Everything fresh in their memory"), h("ul", { className: "plain small" }, detail.recent.toReversed().map((m) => h("li", {}, h("span", { className: "soft" }, `Day ${m.day}, ${clock(m.hour)} `), m.text)))));
+}
+
+// Compare
+const MEASURES = [["said", "Spoke"], ["letters", "Letters"], ["gifts", "Gifts"], ["gathered", "Gathered"], ["built", "Built with"], ["customs", "Customs proposed"], ["lookups", "Radio"], ["articles", "Articles"], ["bottles", "Bottles answered"]];
+function compareView() {
+  const vs = state.villagers;
+  const first = (v) => h("td", {}, dot(v.id), h("strong", {}, ` ${v.name}`), h("span", { className: "soft" }, v.model));
+  const adopted = state.customs.filter((c) => c.status === "adopted"), open = state.customs.filter((c) => c.status === "proposed");
+  const custom = (c) => h("li", {}, c.text, h("span", { className: "soft small" }, ` ${nameOf(c.by)}, day ${c.day}. ${c.supporters.length} for, ${c.opponents.length} against.`));
+  return h("div", { className: "stack" },
+    h("h2", {}, "What each one does"), h("p", { className: "soft" }, "Totals since arrival. Everyone starts with the same instructions and the same blank character."),
+    h("div", { className: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Villager"), MEASURES.map(([, l]) => h("th", {}, l)))), h("tbody", {}, vs.map((v) => h("tr", {}, first(v), MEASURES.map(([k]) => h("td", {}, String(v.stats[k] ?? 0)))))))),
+    h("h2", {}, "Who trusts whom"), h("p", { className: "soft" }, "Each row is one villager's view, from -5 to +5, updated every night."),
+    h("div", { className: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Trust in"), vs.map((v) => h("th", {}, v.name)))), h("tbody", {}, vs.map((v) => h("tr", {}, h("td", {}, dot(v.id), ` ${v.name}`), vs.map((o) => h("td", {}, o === v ? "" : v.mind.relationships[o.id] ? trust(v.mind.relationships[o.id].trust) : h("span", { className: "soft" }, "?")))))))),
+    h("h2", {}, "Customs"),
+    adopted.length ? [h("h3", {}, "Adopted"), h("ul", { className: "plain" }, adopted.map(custom))] : h("p", { className: "soft" }, "The village has not agreed on any customs yet."),
+    open.length > 0 && [h("h3", {}, "Under discussion"), h("ul", { className: "plain" }, open.toReversed().map(custom))]);
+}
+
+// Paper, bottles, keeper: loaded when opened
+const loading = () => h("p", { className: "soft" }, "Loading…");
+function loaded(fetcher, view) {
+  const box = h("div", { className: "stack" }, loading());
+  const refresh = async () => { try { box.replaceChildren(...[view(await fetcher(), refresh)].flat(3).filter(Boolean)); } catch (e) { box.replaceChildren(h("p", { className: "error" }, e.message)); } };
+  void refresh();
+  return box;
+}
+const paperView = () => loaded(() => api("posts"), (posts, refresh) => [
+  h("p", { className: "soft" }, "Printed by the villagers and ", h("a", { href: "/feed", target: "_blank" }, "open for anyone to read"), "."),
+  posts.length ? posts.map((p) => h("article", { className: "note tight" }, h("h3", {}, p.title), h("p", { className: "soft small" }, `${nameOf(p.author)}, day ${p.day}${p.status === "public" ? "" : p.status === "held" ? ". Waiting for your approval" : ". Hidden from the public"}`), h("p", {}, p.body),
+    state.role === "keeper" && h("button", { className: "link", onclick: async () => { await api("posts/status", { id: p.id, status: p.status === "public" ? "hidden" : "public" }); refresh(); } }, p.status === "public" ? "Hide from the public paper" : "Show in the public paper")))
+    : h("p", {}, "Nothing has been printed yet."),
+]);
+let draft = "";
+const bottlesView = () => loaded(() => api("bottles"), (bottles, refresh) => {
+  const error = h("p", { className: "error", role: "alert" });
+  const send = async (e) => {
+    e.preventDefault();
+    try { await api("bottles", { text: draft }); draft = ""; await refresh(); } catch (x) { error.textContent = x.message; }
+  };
+  return [
+    h("form", { className: "tight", onsubmit: send }, h("label", { htmlFor: "bottle" }, "Send a bottle to the island"), h("textarea", { id: "bottle", rows: 3, maxLength: 500, required: true, value: draft, oninput: (e) => { draft = e.target.value; } }),
+      h("p", { className: "soft small" }, "Villagers are AI models. Your words go to the AI providers this village uses, and everyone invited here can read them and the reply."), error, h("div", {}, h("button", { className: "main" }, "Throw it in the sea"))),
+    bottles.map((b) => h("div", { className: "note" }, h("p", { className: "soft small" }, `${b.sender}, ${when(b.ts)}`), h("p", {}, b.text),
+      b.reply ? h("p", { className: "reply" }, h("strong", {}, `${b.repliedBy}: `), b.reply) : h("p", { className: "soft small" }, "Still afloat. A villager has to walk to the beach and find it."),
+      state.role === "keeper" && h("button", { className: "link small", onclick: async () => { await api("bottles/remove", { id: b.id }); refresh(); } }, "Remove"))),
+  ];
+});
+const PACES = [[2, "As fast as possible"], [15, "Every 15 seconds"], [60, "Every minute"], [300, "Every 5 minutes"], [900, "Every 15 minutes"], [3600, "Every hour"]];
+const keeperView = () => loaded(async () => [await api("usage"), await api("invites")], ([usage, invites], refresh) => {
+  const u = state.usage, b = state.budget, running = state.status !== "paused";
+  const pace = PACES.some(([s]) => s === state.pace) ? PACES : [[state.pace, state.pace === 1 ? "Every second" : `Every ${state.pace} seconds`], ...PACES];
+  const error = h("p", { className: "error", role: "alert" });
+  const input = h("input", { id: "invite", maxLength: 40, required: true, placeholder: "Ada" });
+  return [
+    h("h2", {}, "Running the village"),
+    h("div", { className: "row" }, h("button", { className: "main", disabled: state.status === "empty", onclick: () => api("control", { paused: running }) }, running ? "Pause" : "Start"),
+      state.status === "paused" && h("button", { className: "plain", onclick: () => api("control", { step: true }) }, "Take one turn")),
+    h("label", { className: "tight" }, "One villager takes a turn", h("select", { onchange: (e) => api("control", { pace: Number(e.target.value) }) }, pace.map(([s, l]) => h("option", { value: s, selected: s === state.pace }, l)))),
+    h("p", {}, `Today: about $${u.usd.toFixed(2)}${b.dailyUsd ? ` of $${b.dailyUsd}` : ""}, ${count(u.tokens)}${b.dailyTokens ? ` of ${count(b.dailyTokens)}` : ""} tokens, ${count(u.calls)} calls.`),
+    h("p", { className: "soft small" }, "Costs are estimates from the prices in village.config.json. Models without a price count as free."),
+    Object.keys(state.problems).length > 0 && h("section", { className: "tight" }, h("h3", {}, "Needs attention"), Object.entries(state.problems).map(([id, p]) => h("p", { className: "error" }, `${nameOf(id)} could not think: ${p.message}. Trying again at ${new Date(p.until).toLocaleTimeString([], { timeStyle: "short" })}.`))),
+    state.waiting.length > 0 && h("section", { className: "tight" }, h("h3", {}, "Not arrived yet"), state.waiting.map((w) => h("p", {}, `${w.name} (${w.model}): ${w.reason}. Add it to .env and restart.`))),
+    usage.length > 0 && h("div", { className: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["All time", "Calls", "Tokens in", "Tokens out", "Est. cost"].map((x) => h("th", {}, x)))), h("tbody", {}, usage.map((x) => h("tr", {}, h("td", {}, nameOf(x.villager)), h("td", {}, count(x.calls)), h("td", {}, count(x.input)), h("td", {}, count(x.output)), h("td", {}, `$${x.usd.toFixed(2)}`)))))),
+    h("h2", {}, "Invitations"), h("p", { className: "soft" }, "An invited person can watch everything and send bottles. The villagers see the name you give here."),
+    h("form", { className: "tight", onsubmit: async (e) => { e.preventDefault(); try { await api("invites", { name: input.value }); refresh(); } catch (x) { error.textContent = x.message; } } }, h("label", { htmlFor: "invite" }, "Who are you inviting?"), input, error, h("div", {}, h("button", { className: "plain" }, "Create invitation"))),
+    invites.map((i) => {
+      const link = `${location.origin}/#key=${encodeURIComponent(i.key)}`;
+      return h("div", { className: "note" }, h("strong", {}, i.name), h("p", { className: "small soft" }, link), h("div", { className: "row" },
+        h("button", { className: "link", onclick: async (e) => { await navigator.clipboard.writeText(link); e.target.textContent = "Copied"; } }, "Copy link"),
+        h("button", { className: "link", onclick: async () => { await api("invites/remove", { key: i.key }); refresh(); } }, "Withdraw")));
+    }),
+  ];
+});
+
+const VIEWS = { story: storyView, people: peopleView, compare: compareView, paper: paperView, bottles: bottlesView, keeper: keeperView };
+function draw() { $("content").replaceChildren(VIEWS[tab]()); }
+/** Redraws for live updates without disturbing someone who is reading, typing or choosing. */
+function redraw(kinds) {
+  const c = $("content"), busy = c.contains(document.activeElement) && document.activeElement.matches("input:not([type=checkbox]), select, textarea");
+  if (!kinds.includes(tab) || busy || c.scrollTop > 60 || String(getSelection())) return;
+  if (c.querySelector("details[open]")) return;
+  const focused = [...c.querySelectorAll("button")].indexOf(document.activeElement);
+  draw();
+  if (focused >= 0) c.querySelectorAll("button")[focused]?.focus();
+}
+
+function onMessage(m) {
+  if (m.type === "thinking") return scene?.think(m.id);
+  if (m.type === "event") {
+    events.unshift(m.event);
+    if (m.event.kind === "say") scene?.say(m.event.actor, m.event.text);
+    if (m.event.actor === chosen && m.event.kind === "diary") void loadDetail();
+    redraw(["story"]);
+    if (["publish"].includes(m.event.kind)) redraw(["paper"]);
+    if (["bottle", "bottle_reply"].includes(m.event.kind)) redraw(["bottles"]);
+    return;
+  }
+  const first = !state, was = state?.status;
+  state = m;
+  drawHud();
+  scene?.update(state);
+  if (first) { if (state.role === "keeper" && state.status !== "running") tab = "keeper"; drawTabs(); draw(); }
+  else if (was !== state.status && tab === "keeper") draw();
+  else redraw(["people", "compare"]);
+}
+
+async function enter() {
+  [island, events] = await Promise.all([api("island"), api("events")]);
+  moreEvents = events.length === 120;
+  $("gate").hidden = true;
+  $("village").hidden = false;
+  try {
+    scene = createScene($("view"), $("labels"), island, { onPick: pick });
+  } catch (e) {
+    console.error(e);
+    $("stage").append(h("p", { className: "error" }, "The 3D view needs WebGL, which this browser has turned off. The panel still works."));
+  }
+  const stream = new EventSource("/api/stream");
+  let dropped = false;
+  stream.onmessage = (e) => onMessage(JSON.parse(e.data));
+  stream.onopen = async () => { if (dropped) { dropped = false; events = await api("events"); redraw(["story"]); } };
+  stream.onerror = () => { dropped = true; $("status").textContent = "Lost contact with the island. Trying again…"; };
+}
+$("overview").addEventListener("click", () => scene?.overview());
+async function join(key) {
+  await api("join", { key });
+  history.replaceState(null, "", "/");
+  await enter();
+}
+$("join").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const given = $("key").value.trim();
+  try { await join(given.includes("#key=") ? decodeURIComponent(given.split("#key=")[1]) : given); } catch (x) { $("join-error").textContent = x.message; }
+});
+const fromLink = new URLSearchParams(location.hash.slice(1)).get("key");
+(fromLink ? join(fromLink) : enter()).catch((e) => {
+  $("gate").hidden = false;
+  if (fromLink || e.status !== 401) $("join-error").textContent = e.message;
+});
