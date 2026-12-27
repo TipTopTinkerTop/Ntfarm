@@ -1,11 +1,11 @@
 import { missingCredential, villagerId, type Config, type Island, type VillagerConfig } from "./config.ts";
-import type { Store, VillageEvent } from "./db.ts";
+import type { Ledger, Store, VillageEvent } from "./db.ts";
 import { parseMove, parseReflection, REFLECTION_SCHEMA, reflectionPrompt, systemPrompt, TURN_SCHEMA, turnPrompt } from "./mind.ts";
 import type { Outside } from "./outside.ts";
 import { Declined, makeThink, type Think } from "./providers/index.ts";
 import { Village, type Villager, type WorldState } from "./world.ts";
 
-export type Status = "running" | "paused" | "budget" | "unwatched" | "empty" | "trouble";
+export type Status = "running" | "resting" | "paused" | "budget" | "unwatched" | "empty" | "trouble";
 export interface Problem { message: string; count: number; until: number }
 export type SimMessage = { type: "event"; event: VillageEvent } | { type: "state" } | { type: "thinking"; id: string | null };
 
@@ -13,6 +13,7 @@ export class Simulation {
   config: Config;
   village: Village;
   store: Store;
+  private ledger: Ledger;
   /** Villagers in the config whose provider is not ready. */
   waiting: { name: string; model: string; color: string; reason: string }[] = [];
   problems = new Map<string, Problem>();
@@ -23,11 +24,15 @@ export class Simulation {
   private paused: boolean;
   private turnSeconds: number;
   private busy = false;
-  private stopped = false;
+  /** Changes whenever the loop starts or stops, so an old loop knows to end. */
+  private loop = 0;
+  private active = false;
+  private whenIdle: (() => void)[] = [];
   private wake: () => void = () => {};
 
-  constructor(config: Config, island: Island, store: Store, outside: Outside, thinkFor?: (c: VillagerConfig, village: Village) => Think) {
+  constructor(config: Config, island: Island, store: Store, outside: Outside, ledger: Ledger, thinkFor?: (c: VillagerConfig, village: Village) => Think) {
     this.store = store;
+    this.ledger = ledger;
     const ready: VillagerConfig[] = [];
     for (const v of config.villagers) {
       const reason = thinkFor ? null : missingCredential(config.providers[v.provider]!);
@@ -66,8 +71,9 @@ export class Simulation {
   get pace() { return this.turnSeconds; }
   get status(): Status {
     if (!this.village.state.villagers.length) return "empty";
+    if (!this.active) return "resting";
     if (this.paused) return "paused";
-    const used = this.store.usageToday();
+    const used = this.ledger.today();
     const { dailyUsd, dailyTokens } = this.config.budget;
     if ((dailyUsd > 0 && used.usd >= dailyUsd) || (dailyTokens > 0 && used.tokens >= dailyTokens)) return "budget";
     if (this.config.pace.runOnlyWhenWatched && this.watchers() === 0) return "unwatched";
@@ -90,9 +96,12 @@ export class Simulation {
     this.onMessage({ type: "state" });
   }
 
+  /** Runs until stop(). Only the open world runs. */
   async run() {
+    const mine = ++this.loop;
+    this.active = true;
     let last = this.status;
-    while (!this.stopped) {
+    while (this.loop === mine) {
       const status = this.status;
       if (status !== last) this.onMessage({ type: "state" });
       last = status;
@@ -102,7 +111,16 @@ export class Simulation {
       await new Promise<void>((r) => { const t = setTimeout(r, wait); this.wake = () => { clearTimeout(t); r(); }; });
     }
   }
-  stop() { this.stopped = true; this.wake(); }
+  stop() {
+    this.loop++;
+    this.active = false;
+    this.wake();
+    this.onMessage({ type: "state" });
+  }
+  /** Resolves once no turn is in progress and everything is saved. */
+  idle(): Promise<void> { return this.busy ? new Promise((r) => this.whenIdle.push(r)) : Promise.resolve(); }
+  /** Notes something in the story that villagers do not know about. */
+  notice(text: string) { this.log({ kind: "notice", actor: null, place: null, text, data: null }); }
 
   /** One villager's turn, or at night one villager's reflection. */
   async step(): Promise<void> {
@@ -133,6 +151,7 @@ export class Simulation {
     } finally {
       this.busy = false;
       this.thinking = null;
+      for (const done of this.whenIdle.splice(0)) done();
       this.onMessage({ type: "thinking", id: null });
       this.onMessage({ type: "state" });
     }
@@ -143,6 +162,7 @@ export class Simulation {
     const r = await this.minds.get(v.id)!({ system: systemPrompt(this.village, v), prompt, schemaName, schema });
     const usd = c.price ? (r.input * c.price.input + r.output * c.price.output) / 1e6 : 0;
     this.store.addUsage(v.id, v.model, r.input, r.output, usd);
+    this.ledger.add({ usd, tokens: r.input + r.output, calls: 1 });
     return r.text;
   }
   private async turn(v: Villager) {

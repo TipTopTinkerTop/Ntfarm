@@ -1,7 +1,10 @@
-import { Declined, postJson, type MakeThink } from "./types.ts";
+import { Declined, getJson, postJson, type ListModels, type MakeThink } from "./types.ts";
+import type { ProviderConfig } from "../config.ts";
+
+const baseOf = (p: ProviderConfig) => (p.baseUrl ?? "https://generativelanguage.googleapis.com/v1beta").replace(/\/$/, "");
 
 export const gemini: MakeThink = (provider, villager) => async (req) => {
-  const base = (provider.baseUrl ?? "https://generativelanguage.googleapis.com/v1beta").replace(/\/$/, "");
+  const base = baseOf(provider);
   const res = await postJson(
     `${base}/models/${encodeURIComponent(villager.model)}:generateContent`,
     provider.apiKeyEnv ? { "x-goog-api-key": process.env[provider.apiKeyEnv] ?? "" } : {},
@@ -21,4 +24,9 @@ export const gemini: MakeThink = (provider, villager) => async (req) => {
   if (c?.finishReason !== "STOP" || !text) throw new Error(`no usable answer (${c?.finishReason ?? "empty"})`);
   const u = res.usageMetadata ?? {};
   return { text, input: u.promptTokenCount ?? 0, output: (u.candidatesTokenCount ?? 0) + (u.thoughtsTokenCount ?? 0) };
+};
+
+export const listGemini: ListModels = async (provider) => {
+  const res = await getJson(`${baseOf(provider)}/models?pageSize=1000`, provider.apiKeyEnv ? { "x-goog-api-key": process.env[provider.apiKeyEnv] ?? "" } : {});
+  return (res.models ?? []).filter((m: any) => m.supportedGenerationMethods?.includes("generateContent")).map((m: any) => String(m.name).replace(/^models\//, ""));
 };

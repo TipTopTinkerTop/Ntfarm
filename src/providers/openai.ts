@@ -1,4 +1,4 @@
-import { Declined, postJson, type MakeThink } from "./types.ts";
+import { Declined, getJson, postJson, type ListModels, type MakeThink } from "./types.ts";
 
 /** OpenAI, and anything that speaks its chat format: Ollama, vLLM, LM Studio, llama.cpp, a private gateway. */
 export const openaiCompatible: MakeThink = (provider, villager) => async (req) => {
@@ -21,4 +21,10 @@ export const openaiCompatible: MakeThink = (provider, villager) => async (req) =
   const text = choice?.message?.content;
   if (typeof text !== "string" || !text) throw new Error("the model sent an empty answer");
   return { text, input: res.usage?.prompt_tokens ?? 0, output: res.usage?.completion_tokens ?? 0 };
+};
+
+export const listOpenaiCompatible: ListModels = async (provider) => {
+  const key = provider.apiKeyEnv ? process.env[provider.apiKeyEnv] : undefined;
+  const res = await getJson(`${provider.baseUrl!.replace(/\/$/, "")}/models`, key ? { authorization: `Bearer ${key}` } : {});
+  return (res.data ?? []).map((m: any) => String(m.id));
 };

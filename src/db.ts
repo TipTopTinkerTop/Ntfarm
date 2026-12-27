@@ -14,6 +14,33 @@ export interface Snapshot { day: number; mind: Mind }
 
 type Row = Record<string, any>;
 
+export interface Spent { usd: number; tokens: number; calls: number }
+
+/** What was spent each day, across every world, plus which world is open. */
+export class Ledger {
+  private db: DatabaseSync;
+  constructor(path: string) {
+    if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
+    this.db = new DatabaseSync(path);
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE IF NOT EXISTS spent (date TEXT PRIMARY KEY, usd REAL, tokens INTEGER, calls INTEGER);
+      CREATE TABLE IF NOT EXISTS open (one INTEGER PRIMARY KEY CHECK (one = 1), world TEXT);
+    `);
+  }
+  close() { this.db.close(); }
+  add(s: Spent) {
+    this.db.prepare("INSERT INTO spent VALUES (?,?,?,?) ON CONFLICT(date) DO UPDATE SET usd = usd + excluded.usd, tokens = tokens + excluded.tokens, calls = calls + excluded.calls")
+      .run(today(), s.usd, s.tokens, s.calls);
+  }
+  today(): Spent {
+    return (this.db.prepare("SELECT usd, tokens, calls FROM spent WHERE date = ?").get(today()) as Spent | undefined) ?? { usd: 0, tokens: 0, calls: 0 };
+  }
+  get openWorld(): string | null { return (this.db.prepare("SELECT world FROM open").get() as Row | undefined)?.world ?? null; }
+  set openWorld(id: string | null) { this.db.prepare("INSERT OR REPLACE INTO open VALUES (1, ?)").run(id); }
+}
+
+/** One world's save file: everything that ever happened in it. */
 export class Store {
   private db: DatabaseSync;
   constructor(path: string) {
@@ -31,6 +58,11 @@ export class Store {
     `);
   }
   close() { this.db.close(); }
+  /** Writes a complete, compact copy of this world to a new file. */
+  copyTo(path: string) { this.db.prepare("VACUUM INTO ?").run(path); }
+  /** A copy starts with nobody invited and nothing spent. */
+  forgetVisitorsAndCosts() { this.db.exec("DELETE FROM invites; DELETE FROM usage;"); }
+  lastEventAt(): number | null { return (this.db.prepare("SELECT MAX(ts) ts FROM events").get() as Row).ts; }
 
   get<T>(k: string): T | null {
     const r = this.db.prepare("SELECT v FROM kv WHERE k = ?").get(k) as Row | undefined;
@@ -102,7 +134,7 @@ export class Store {
       calls = calls + 1, input = input + excluded.input, output = output + excluded.output, usd = usd + excluded.usd`)
       .run(today(), villager, model, input, output, usd);
   }
-  usageToday(): { usd: number; tokens: number; calls: number } {
+  usageToday(): Spent {
     return this.db.prepare("SELECT COALESCE(SUM(usd),0) usd, COALESCE(SUM(input+output),0) tokens, COALESCE(SUM(calls),0) calls FROM usage WHERE date = ?").get(today()) as any;
   }
   usageTotals(): { villager: string; calls: number; input: number; output: number; usd: number }[] {

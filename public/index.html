@@ -18,9 +18,9 @@
     <input id="key" name="key" autocomplete="off" required>
     <p class="error" id="join-error" role="alert"></p>
     <button class="main">Go ashore</button>
-    <p><a href="/feed">Read the village paper</a> (open to everyone)</p>
   </form>
 </main>
+<main id="worlds" hidden></main>
 <div id="village" hidden>
   <section id="stage" aria-label="The island">
     <canvas id="view"></canvas>
@@ -30,7 +30,7 @@
       <p id="clock"></p>
       <p id="status" role="status"></p>
     </header>
-    <button id="overview">Whole island</button>
+    <div id="stage-actions"><button id="to-worlds" hidden>Worlds</button><button id="overview">Whole island</button></div>
   </section>
   <aside id="panel">
     <nav id="tabs" role="tablist" aria-label="Village"></nav>

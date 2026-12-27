@@ -27,6 +27,8 @@ export interface VillagerConfig {
   /** Optional starting character. By default everyone starts the same, so differences come from the model. */
   startingIdentity?: string;
 }
+/** A model offered when creating a world. Settings are copied to the villager; prices are always read from here. */
+export type ModelConfig = Pick<VillagerConfig, "provider" | "model" | "effort" | "maxOutputTokens" | "price">;
 export interface OutsideConfig {
   news: { name: string; url: string }[];
   encyclopedia?: { name: string; url: string };
@@ -40,6 +42,9 @@ export interface Config {
   feed: { holdForReview: boolean };
   bottles: { maxPerVisitorPerDay: number; maxLength: number };
   providers: Record<string, ProviderConfig>;
+  /** Models to offer when creating a world, besides those the providers list themselves. */
+  models?: ModelConfig[];
+  /** The line-up suggested for a new world. A running world has its own. */
   villagers: VillagerConfig[];
   outside: OutsideConfig;
 }
@@ -67,22 +72,36 @@ export function villagerId(name: string): string {
   return name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-");
 }
 
+/** Checks a line-up of villagers and returns what is wrong with it, in plain words. */
+export function villagerProblems(villagers: VillagerConfig[], providers: Record<string, ProviderConfig>): string[] {
+  const problems: string[] = [];
+  if (villagers.length < 2) problems.push("the village needs at least two villagers");
+  if (villagers.length > 12) problems.push("the island has room for twelve villagers at most");
+  const ids = new Set<string>();
+  for (const v of villagers) {
+    if (!/[\p{L}\p{N}]/u.test(v.name ?? "")) { problems.push("every villager needs a name"); continue; }
+    if (!providers[v.provider]) problems.push(`villager ${v.name} uses unknown provider "${v.provider}"`);
+    if (!v.model) problems.push(`villager ${v.name} has no model`);
+    if (!/^#[0-9a-f]{6}$/i.test(v.color)) problems.push(`villager ${v.name} needs a color like #3a86c8`);
+    if (ids.has(villagerId(v.name))) problems.push(`two villagers are called ${v.name}`);
+    ids.add(villagerId(v.name));
+  }
+  return problems;
+}
+
+/** What the config knows about a model: its price and settings. */
+export function knownModel(c: Config, provider: string, model: string): ModelConfig | undefined {
+  return [...(c.models ?? []), ...c.villagers].find((m) => m.provider === provider && m.model === model);
+}
+
 export function validateConfig(c: Config): Config {
   const problems: string[] = [];
   const need = (ok: boolean, message: string) => { if (!ok) problems.push(message); };
   need(c.pace?.turnSeconds >= 1, "pace.turnSeconds must be at least 1");
   need(Number.isInteger(c.pace?.roundsPerDay) && c.pace.roundsPerDay >= 2, "pace.roundsPerDay must be a whole number of 2 or more");
   need(c.budget?.dailyUsd >= 0 && c.budget?.dailyTokens >= 0, "budget.dailyUsd and budget.dailyTokens must be 0 (no limit) or more");
-  need(c.villagers?.length >= 2, "the village needs at least two villagers");
-  const ids = new Set<string>();
-  for (const v of c.villagers ?? []) {
-    const p = c.providers?.[v.provider];
-    need(!!p, `villager ${v.name} uses unknown provider "${v.provider}"`);
-    need(!!v.model, `villager ${v.name} has no model`);
-    need(/^#[0-9a-f]{6}$/i.test(v.color), `villager ${v.name} needs a color like #3a86c8`);
-    need(!ids.has(villagerId(v.name)), `two villagers are called ${v.name}`);
-    ids.add(villagerId(v.name));
-  }
+  problems.push(...villagerProblems(c.villagers ?? [], c.providers ?? {}));
+  for (const m of c.models ?? []) need(!!c.providers?.[m.provider] && !!m.model, `models: "${m.model}" needs a model name and a known provider`);
   for (const [name, p] of Object.entries(c.providers ?? {})) {
     need(["anthropic", "openai-compatible", "gemini", "scripted"].includes(p.type), `provider ${name} has unknown type "${p.type}"`);
     need(p.type !== "openai-compatible" || !!p.baseUrl, `provider ${name} needs a baseUrl`);
@@ -100,7 +119,8 @@ export function loadConfig(root: string, demo: boolean): { config: Config; islan
   }
   if (demo) {
     config.providers = { scripted: { type: "scripted" } };
-    config.villagers = config.villagers.map(({ price: _price, ...v }) => ({ ...v, provider: "scripted", model: "scripted" }));
+    config.models = [{ provider: "scripted", model: "scripted" }];
+    config.villagers = config.villagers.map(({ name, color }) => ({ name, color, provider: "scripted", model: "scripted" }));
   }
   return { config, island };
 }

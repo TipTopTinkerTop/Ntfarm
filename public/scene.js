@@ -285,6 +285,7 @@ export function createScene(canvas, labels, island, { onPick }) {
 
   function resize() {
     const { clientWidth: w, clientHeight: h } = canvas.parentElement;
+    if (!w || !h) return; // hidden behind the worlds screen
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
@@ -336,6 +337,7 @@ export function createScene(canvas, labels, island, { onPick }) {
   const still = matchMedia("(prefers-reduced-motion: reduce)");
   let before = performance.now();
   function frame(now) {
+    if (!canvas.clientWidth) return;
     const dt = Math.min(0.1, (now - before) / 1000);
     before = now;
     shownHour = shownHour === null || Math.abs(hour - shownHour) < 0.01 ? hour : hour < shownHour - 8 ? hour : mix(shownHour, hour, Math.min(1, dt * 0.8));
