@@ -15,6 +15,8 @@ export interface Base { S: number; H: number; sea: number; cells: Uint8Array; pl
 export const ID: Record<"AIR" | "WATER" | "GRASS" | "DIRT" | "STONE" | "SAND" | "CLAY" | "PATH" | "IRON" | "SNOW" | "MUD" | "PLANK" | "LOG" | "BIRCH" | "PALM" | "PINE" | "LEAF" | "BIRCHLEAF" | "FROND" | "APPLE" | "BUSH" | "BUILT" | "DOOR" | "CROP" | "RIPE" | "BARE", number>;
 export const SIDES: [number, number][];
 export const PLANTS: Record<string, { log?: number; tree?: boolean }>;
+export function plantCells(f: Plant, picked?: boolean): [number, number, number, number][];
+export function idOfPart(part?: string): number;
 export function random(seed: number): () => number;
 export function generate(island: object): Base;
 export class Land {
@@ -29,6 +31,7 @@ export class Land {
   setBlocks<B>(s: Site, blocks: Record<string, B>, idOf: (b: B, at: string) => number): void;
   open(x: number, y: number, z: number, person: boolean): boolean;
   stand(x: number, y: number, z: number, person?: boolean): boolean;
+  step(x: number, y: number, z: number, nx: number, nz: number, person: boolean): number;
   route(from: Spot, goal: (x: number, y: number, z: number) => boolean, toward?: { x: number; z: number } | null, options?: { max?: number; person?: boolean }): Spot[] | null;
   surface(x: number, z: number): number;
   ground(x: number, z: number): number;

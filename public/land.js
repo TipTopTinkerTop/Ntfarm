@@ -40,6 +40,8 @@ function toLine(x, z, line) {
   }
   return best;
 }
+/** What a placed block is to someone walking by. */
+export const idOfPart = (part) => (["wire", "sign", "switch", "button", "torch"].includes(part) ? ID.AIR : part === "door" ? ID.DOOR : part === "crop" ? ID.CROP : ID.BUILT);
 const spot = (at) => at.split(",").map(Number);
 
 /** What grows on the island: how tall, and which blocks each kind is made of. */

@@ -8,15 +8,17 @@ import { explain } from "./blocks.ts";
 import { residents, roofOf, roomAt } from "./builds.ts";
 import { loadConfig, villagerId, type Config, type Island } from "./config.ts";
 import { feedPage, feedXml } from "./feed.ts";
+import * as guests from "./guests.ts";
 import { Outside } from "./outside.ts";
 import { clean, clip } from "./text.ts";
+import { type Villager } from "./world.ts";
 import { Refused, Worlds, type ModelChoice, type World } from "./worlds.ts";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const MIME: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".woff2": "font/woff2" };
 const lib = (p: string) => join(ROOT, "node_modules", p);
 const FILES: Record<string, string> = {
-  ...Object.fromEntries(["app.js", "ui.js", "worlds.js", "land.js", "blocks.js", "ground.js", "people.js", "playback.js", "scene.js", "style.css", "icon.svg"].map((f) => [`/${f}`, join(ROOT, "public", f)])),
+  ...Object.fromEntries(["app.js", "ui.js", "worlds.js", "land.js", "blocks.js", "ground.js", "people.js", "playback.js", "play.js", "scene.js", "style.css", "icon.svg"].map((f) => [`/${f}`, join(ROOT, "public", f)])),
   "/lib/three.module.js": lib("three/build/three.module.js"),
   "/lib/three.core.js": lib("three/build/three.core.js"),
   "/lib/OrbitControls.js": lib("three/examples/jsm/controls/OrbitControls.js"),
@@ -26,8 +28,9 @@ const FILES: Record<string, string> = {
 };
 
 /** The keeper follows whichever world is open. A visitor belongs to the world they were invited to. */
-type Role = { kind: "keeper"; id: string; name: string } | { kind: "visitor"; id: string; name: string; world: string };
+type Role = { id: string; name: string; /** May walk the island in person. */ play: boolean } & ({ kind: "keeper" } | { kind: "visitor"; world: string });
 type Stream = { who: Role; world: string };
+const AWAY_AFTER = 20_000; // milliseconds without a connection before someone counts as gone
 class HttpError extends Error {
   status: number;
   constructor(status: number, message: string) { super(message); this.status = status; }
@@ -42,10 +45,10 @@ export function createVillageServer(opts: { worlds: Worlds; config: Config; isla
 
   const visitorId = (key: string) => digest(key).toString("hex").slice(0, 16);
   const roleFor = (key: string): Role | null => {
-    if (timingSafeEqual(digest(key), digest(keeperKey))) return { kind: "keeper", id: "keeper", name: "The keeper" };
+    if (timingSafeEqual(digest(key), digest(keeperKey))) return { kind: "keeper", id: "keeper", name: "The keeper", play: true };
     for (const w of worlds.list()) {
       const invite = w.store.invites().find((i) => timingSafeEqual(digest(i.key), digest(key)));
-      if (invite) return { kind: "visitor", id: visitorId(invite.key), name: invite.name, world: w.id };
+      if (invite) return { kind: "visitor", id: visitorId(invite.key), name: invite.name, play: !!invite.play, world: w.id };
     }
     return null;
   };
@@ -58,9 +61,10 @@ export function createVillageServer(opts: { worlds: Worlds; config: Config; isla
   const snapshot = ({ id, meta, store, sim }: World, who: Role) => {
     const { state, hour } = sim.village;
     return {
-      type: "state", worldName: who.kind === "keeper" ? meta.name : meta.island, paper: `/paper/${id}`, demo, role: who.kind, status: sim.status, pace: sim.pace, thinking: sim.thinking,
+      type: "state", worldName: who.kind === "keeper" ? meta.name : meta.island, paper: `/paper/${id}`, demo, role: who.kind, status: sim.status, pace: sim.pace, thinking: sim.thinking, me: guests.guestId(who.id), mayPlay: who.play,
       day: state.day, round: state.round, roundsPerDay: sim.village.rounds, hour, danger: sim.village.config.danger, creatures: state.creatures, graves: state.graves, piles: state.piles,
       villagers: state.villagers.map(({ recent: _r, links: _l, ...v }, i) => ({ ...v, inside: roomAt(sim.village, state.villagers[i]!)?.build.id ?? null })),
+      guests: state.guests.map(({ recent: _r, links: _l, mind: _m, blocks: _b, ...v }, i) => ({ ...v, inside: v.out || v.down ? null : roomAt(sim.village, state.guests[i]!)?.build.id ?? null })),
       away: state.away.map((v) => ({ id: v.id, name: v.name, color: v.color })),
       waiting: sim.waiting.map((w) => (who.kind === "keeper" ? w : { ...w, reason: "" })),
       customs: state.customs, bottlesAfloat: store.countAfloat(),
@@ -68,16 +72,28 @@ export function createVillageServer(opts: { worlds: Worlds; config: Config; isla
       ...(who.kind === "keeper" ? { usage: worlds.ledger.today(), budget: config.budget, problems: Object.fromEntries(sim.problems) } : {}),
     };
   };
-  const send = (res: ServerResponse, message: unknown) => res.write(`data: ${JSON.stringify(message)}\n\n`);
+  const send = (res: ServerResponse, message: unknown) => { if (!res.writableEnded) res.write(`data: ${JSON.stringify(message)}\n\n`); };
   worlds.onMessage = (id, m) => {
     const world = worlds.get(id);
     for (const [res, s] of streams) {
       if (s.world === id && world) send(res, m.type === "state" ? snapshot(world, s.who) : m);
     }
   };
+  /** What someone who has jumped in can see and do from where they stand. */
+  const mine = (world: World, v: Villager, note = "") => {
+    const { village } = world.sim;
+    return { id: v.id, at: [v.x, v.y, v.z], down: !!v.down, health: v.health, energy: Math.round(v.energy), fullness: v.fullness, inventory: v.inventory, blocks: v.blocks ?? {}, home: v.home ?? null, placing: village.config.building !== "buildings", note, options: guests.options(village, v), recent: v.recent.slice(-30) };
+  };
+  const sendHome = (world: World, id: string) => { const v = world.sim.village.state.guests.find((g) => g.id === guests.guestId(id)); if (v) void world.sim.visit((village) => guests.leave(village, v)); };
+  /** Whoever closes the page leaves the island, unless they are soon back. */
+  const checkGone = (world: World, who: Role) => {
+    const v = world.sim.village.state.guests.find((g) => g.id === guests.guestId(who.id));
+    if (!v || v.out || [...streams.values()].some((s) => s.world === world.id && s.who.id === who.id)) return;
+    void world.sim.visit((village) => guests.leave(village, v));
+  };
   /** Tells the keeper's other tabs that a different world is open now. */
   const keeperMoved = () => { for (const [res, s] of streams) if (s.who.kind === "keeper" && !worlds.isOpen(s.world)) { send(res, { type: "moved" }); res.end(); } };
-  const heartbeat = setInterval(() => { for (const res of streams.keys()) res.write(": still here\n\n"); }, 25_000);
+  const heartbeat = setInterval(() => { for (const res of streams.keys()) if (!res.writableEnded) res.write(": still here\n\n"); }, 25_000);
   heartbeat.unref();
 
   const json = (res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) => {
@@ -140,7 +156,7 @@ export function createVillageServer(opts: { worlds: Worlds; config: Config; isla
     const route = `${method} ${path}`;
 
     if (path === "/api/session" || path === "/api/models" || path.startsWith("/api/worlds")) {
-      if (route === "GET /api/session") return json(res, 200, { role: who.kind, demo, world: who.kind === "visitor" ? who.world : worlds.open?.id ?? null });
+      if (route === "GET /api/session") return json(res, 200, { role: who.kind, name: who.name, demo, world: who.kind === "visitor" ? who.world : worlds.open?.id ?? null });
       if (who.kind !== "keeper") throw new HttpError(403, "Only the keeper can do that.");
       if (route === "GET /api/models") return json(res, 200, { providers: await worlds.models(), lineup: config.villagers.map(({ name, color, provider, model }) => ({ name, color, provider, model })), rules: { building: config.building, danger: config.danger, fighting: config.fighting } });
       if (route === "GET /api/worlds") return json(res, 200, [...worlds.list().map((w) => worlds.summary(w)), ...worlds.oldWorlds()].sort((a, b) => b.played - a.played));
@@ -192,12 +208,39 @@ export function createVillageServer(opts: { worlds: Worlds; config: Config; isla
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" });
       streams.set(res, { who, world: world.id });
       send(res, snapshot(world, who));
-      res.on("close", () => streams.delete(res));
+      res.on("close", () => { streams.delete(res); if (who.play) setTimeout(() => { if (worlds.get(world.id) === world) checkGone(world, who); }, AWAY_AFTER).unref(); });
       return;
     }
     if (route === "GET /api/events") {
       const before = Number(url.searchParams.get("before")) || undefined;
       return json(res, 200, store.events(120, before));
+    }
+    if (path.startsWith("/api/play")) {
+      if (!who.play) throw new HttpError(403, "Your invitation is for watching. Ask the keeper if you want to jump in.");
+      if (!worlds.isOpen(world.id)) throw new HttpError(409, "This world is resting. The keeper has another one open.");
+      const b = method === "POST" ? await body(req) : {}, me = sim.village.state.guests.find((g) => g.id === guests.guestId(who.id));
+      if (route === "POST /api/play/enter") return json(res, 200, mine(world, await sim.visit((village) => guests.enter(village, who.id, b.name || who.name, b.color))));
+      if (!me || me.out) throw new HttpError(409, "You are not on the island. Jump in first.");
+      if (route === "GET /api/play") return json(res, 200, mine(world, me));
+      if (route === "POST /api/play/leave") { await sim.visit((village) => guests.leave(village, me)); return json(res, 200, { ok: true }); }
+      if (me.down) return json(res, 200, mine(world, me, "You are knocked out until morning."));
+      if (route === "POST /api/play/walk") { const ok = await sim.visit((village) => guests.stroll(village, me, b.path), true); return json(res, 200, { ok, at: [me.x, me.y, me.z] }); }
+      if (route === "POST /api/play/act") {
+        const at = spot(b.at), note = await sim.visit((village) => guests.act(village, me, { action: String(b.action ?? ""), target: String(b.target ?? "").slice(0, 200), text: String(b.text ?? "").slice(0, 2000), ...(at ? { at } : {}) }));
+        return json(res, 200, mine(world, me, note));
+      }
+      if (route === "POST /api/play/block") {
+        const at = spot(b.at);
+        if (!at) throw new HttpError(400, "Say where.");
+        const text = (x: unknown) => (typeof x === "string" ? x : "");
+        return json(res, 200, mine(world, me, await sim.visit((village) => guests.block(village, me, { at, k: text(b.k), c: text(b.c), d: text(b.d), n: Number(b.n) || 0, s: text(b.s), name: text(b.name) }))));
+      }
+      if (route === "POST /api/play/say") {
+        const words = clean(b.text, 400);
+        if (!words) throw new HttpError(400, "Say something first.");
+        return json(res, 200, await sim.visit(() => sim.talk(me, words, String(b.to ?? ""))));
+      }
+      throw new HttpError(404, "Nothing here.");
     }
     const one = /^\/api\/villagers\/([^/]+)$/.exec(path);
     if (method === "GET" && one) {
@@ -234,14 +277,24 @@ export function createVillageServer(opts: { worlds: Worlds; config: Config; isla
     if (route === "GET /api/usage") return json(res, 200, store.usageTotals());
     if (route === "GET /api/invites") return json(res, 200, store.invites());
     if (route === "POST /api/invites") {
-      const name = clean((await body(req)).name, 40);
+      const b = await body(req), name = clean(b.name, 40);
       if (!name) throw new HttpError(400, "Give the invitation a name, so the villagers know who is writing.");
-      const invite = { key: randomBytes(16).toString("base64url"), name, ts: Date.now() };
+      const invite = { key: randomBytes(16).toString("base64url"), name, ts: Date.now(), play: b.play === true ? 1 : 0 };
       store.addInvite(invite);
       return json(res, 201, invite);
     }
+    if (route === "POST /api/invites/play") {
+      const b = await body(req);
+      store.setInvitePlay(String(b.key), b.play === true);
+      // Their page reconnects by itself and learns what has changed.
+      for (const [stream, s] of streams) if (s.who.id === visitorId(String(b.key))) stream.end();
+      if (b.play !== true) sendHome(world, visitorId(String(b.key)));
+      return json(res, 200, { ok: true });
+    }
     if (route === "POST /api/invites/remove") {
-      store.removeInvite(String((await body(req)).key));
+      const { key } = await body(req);
+      store.removeInvite(String(key));
+      sendHome(world, visitorId(String(key)));
       for (const [stream, s] of streams) if (s.world === world.id && s.who.kind === "visitor" && !store.invites().some((i) => visitorId(i.key) === s.who.id)) stream.end();
       return json(res, 200, { ok: true });
     }
@@ -269,6 +322,8 @@ export function createVillageServer(opts: { worlds: Worlds; config: Config; isla
   });
 }
 
+/** Reads a position in whole blocks, or nothing. */
+const spot = (x: unknown) => (Array.isArray(x) && x.length === 3 && x.every(Number.isInteger) ? (x as [number, number, number]) : null);
 const asList = (x: unknown): Record<string, unknown>[] => (Array.isArray(x) ? x.filter((i) => i && typeof i === "object").slice(0, 20) : []);
 function choice(x: Record<string, unknown>): ModelChoice {
   const p = x.price as { input?: unknown; output?: unknown } | null | undefined;

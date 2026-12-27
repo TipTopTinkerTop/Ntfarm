@@ -1,6 +1,7 @@
 import type { Spot } from "../public/land.js";
 import { partsAt, powered } from "./blocks.ts";
 import { boxGap, cellOf, roomAt } from "./builds.ts";
+import { knockOut } from "./guests.ts";
 import { a, best, wearOut, type Does } from "./gear.ts";
 import { enter, isWarm, lieDown, refuge } from "./homes.ts";
 import { clamp, listItems, type Move, type Option, type Village, type Villager } from "./world.ts";
@@ -124,7 +125,7 @@ function hurt(village: Village, v: Villager, force: number, by: string, cause: s
   wearOut(village, v, shield);
   village.remember(v, `I was hurt by ${by} and lost ${lost} health. I have ${v.health} left.`);
   if (v.health > 0) return { lost, dead: false };
-  die(village, v, cause);
+  if (v.human) knockOut(village, v); else die(village, v, cause);
   return { lost, dead: true };
 }
 
@@ -166,9 +167,9 @@ export function nightfall(village: Village) {
 function lair(village: Village, dark: boolean): Spot | null {
   const { land, state } = village;
   for (let tries = 0; tries < 80; tries++) {
-    const v = pick(village, state.villagers), turn = (village.random() + tries * 0.618) * Math.PI * 2, far = 26 + village.random() * 34;
+    const v = pick(village, village.people), turn = (village.random() + tries * 0.618) * Math.PI * 2, far = 26 + village.random() * 34;
     const x = Math.round(v.x + Math.cos(turn) * far), z = Math.round(v.z + Math.sin(turn) * far), y = land.ground(x, z);
-    if (y > 0 && !land.siteAt.has(x + land.S * z) && !state.villagers.some((o) => Math.hypot(o.x - x, o.z - z) < 20) && !(dark && isLit(village, { x, z }))) return [x, y, z];
+    if (y > 0 && !land.siteAt.has(x + land.S * z) && !village.people.some((o) => Math.hypot(o.x - x, o.z - z) < 20) && !(dark && isLit(village, { x, z }))) return [x, y, z];
   }
   return null;
 }
@@ -177,7 +178,7 @@ function lair(village: Village, dark: boolean): Spot | null {
 export function prowl(village: Village) {
   const s = village.state, { danger } = village.island, { land } = village;
   for (const c of [...s.creatures]) {
-    const kind = danger.creatures[c.kind]!, prey = s.villagers.filter((v) => !safe(village, v) && !(kind.fearsLight && isLit(village, v)));
+    const kind = danger.creatures[c.kind]!, prey = village.people.filter((v) => !safe(village, v) && !(kind.fearsLight && isLit(village, v)));
     const free = (x: number, y: number, z: number) => !s.creatures.some((o) => o !== c && o.x === x && o.y === y && o.z === z);
     const beside = (x: number, y: number, z: number) => prey.find((v) => Math.abs(v.x - x) + Math.abs(v.z - z) === 1 && Math.abs(v.y - y) <= 1);
     let way = prey.length ? land.route([c.x, c.y, c.z], (x, y, z) => !!beside(x, y, z) && free(x, y, z), null, { max: danger.sees, person: false }) : null;
@@ -198,7 +199,7 @@ export function prowl(village: Village) {
     for (const o of village.near(v)) if (o !== v) village.remember(o, `${who}.`);
     hurt(village, v, force, a(c.kind), `killed by ${a(c.kind)}`);
   }
-  for (const v of [...s.villagers]) {
+  for (const v of village.people) {
     if (safe(village, v) || isWarm(village, v)) continue;
     const worn = [best(village, v, "clothes", "warm"), best(village, v, "hat", "warm")];
     const chill = Math.max(0, danger.cold - worn.reduce((n, w) => n + (w?.[1].warm ?? 0), 0));
@@ -213,7 +214,7 @@ export function prowl(village: Village) {
 export function dawn(village: Village) {
   for (const c of village.state.creatures) village.play("leave", `c${c.id}`);
   village.state.creatures = [];
-  for (const v of village.state.villagers) {
+  for (const v of village.people) {
     v.sheltered = false;
     v.cover = undefined;
     if (v.fullness >= 30) v.health = clamp(v.health + village.island.danger.morningHealth, 0, 100);

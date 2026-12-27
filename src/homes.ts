@@ -36,7 +36,7 @@ function bedFor(village: Village, v: Villager): Build | null {
 }
 export function lieDown(village: Village, v: Villager, b: Build): boolean {
   if (!enter(village, v, b)) return false;
-  const free = rooms(village, b).flatMap((r) => r.beds).map((at) => cellOf(b, at)).find((c) => !village.state.villagers.some((o) => o !== v && o.bed?.join() === c.join()));
+  const free = rooms(village, b).flatMap((r) => r.beds).map((at) => cellOf(b, at)).find((c) => !village.people.some((o) => o !== v && o.bed?.join() === c.join()));
   if (free) {
     village.walk(v, (x, y, z) => Math.abs(x - free[0]) + Math.abs(z - free[2]) <= 2 && y === free[1], null, 40);
     v.bed = free;
@@ -82,7 +82,7 @@ export function perform(village: Village, v: Villager, option: Option, m: Move, 
     enter(village, v, b);
     const others = residents(village, b).filter((o) => o !== v).map((o) => o.name);
     does("home", `moved into "${b.name}"${others.length ? `, with ${others.join(" and ")}` : ""}`, { build: b.id });
-    for (const o of village.state.villagers) if (o !== v && (o.home === b.id || village.near(v).includes(o))) village.remember(o, `${v.name} moved into "${b.name}".`);
+    for (const o of village.people) if (o !== v && (o.home === b.id || village.near(v).includes(o))) village.remember(o, `${v.name} moved into "${b.name}".`);
     return `I moved ${before ? `from "${before.name}" ` : ""}into "${b.name}". It is my home now.`;
   }
   const bed = bedFor(village, v), slept = !!bed && lieDown(village, v, bed), gain = slept ? island.rest.bed : isWarm(village, v) ? island.rest.warm : island.rest.open;

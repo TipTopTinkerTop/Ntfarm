@@ -14,7 +14,7 @@ const foodOf = (village: Village, v: Villager) => foods(village, v).reduce((n, k
 function couldRaise(village: Village, v: Villager): boolean {
   const s = village.state, { family } = village.island;
   const last = Math.max(-Infinity, ...s.villagers.filter((c) => c.parents?.includes(v.id)).map((c) => c.born ?? 0));
-  return !v.child && s.day - last >= family.daysBetween && !s.families.some((f) => f.agreed && f.parents.includes(v.id));
+  return !v.child && !v.human && s.day - last >= family.daysBetween && !s.families.some((f) => f.agreed && f.parents.includes(v.id));
 }
 
 export function options(village: Village, v: Villager): Option[] {
@@ -33,7 +33,7 @@ export function perform(village: Village, v: Villager, option: Option, m: Move, 
   const offer = s.families.find((f) => !f.agreed && f.parents[0] === other.id && f.parents[1] === v.id);
   if (!offer) {
     if (!/[\p{L}\p{N}]/u.test(name)) return "I wanted to raise a child, but had not thought of a name.";
-    const taken = [...s.villagers, ...s.away, ...s.graves, ...s.families.map((f) => ({ id: villagerId(f.name) }))].some((x) => x.id === villagerId(name));
+    const taken = [...s.villagers, ...s.away, ...s.graves, ...s.guests, ...s.families.map((f) => ({ id: villagerId(f.name) }))].some((x) => x.id === villagerId(name) || ("human" in x && (x as Villager).name.toLowerCase() === name.toLowerCase()));
     if (taken) return `I wanted to name a child ${name}, but someone already has or had that name.`;
     s.families = s.families.filter((f) => f.agreed || f.parents[0] !== v.id);
     s.families.push({ parents: [v.id, other.id], name, day: s.day });

@@ -9,7 +9,7 @@ export interface VillageEvent {
 }
 export interface Bottle { id: number; ts: number; sender: string; text: string; reply: string | null; repliedBy: string | null; repliedAt: number | null }
 export interface Post { id: number; ts: number; day: number; author: string; title: string; body: string; status: "public" | "held" | "hidden" }
-export interface Invite { key: string; name: string; ts: number }
+export interface Invite { key: string; name: string; ts: number; /** May jump in, not only watch. */ play: number }
 export interface Snapshot { day: number; mind: Mind }
 
 type Row = Record<string, any>;
@@ -53,9 +53,10 @@ export class Store {
       CREATE TABLE IF NOT EXISTS snapshots (villager TEXT, day INTEGER, mind TEXT, PRIMARY KEY (villager, day));
       CREATE TABLE IF NOT EXISTS bottles (id INTEGER PRIMARY KEY, ts INTEGER, visitor TEXT, sender TEXT, text TEXT, reply TEXT, replied_by TEXT, replied_at INTEGER);
       CREATE TABLE IF NOT EXISTS posts (id INTEGER PRIMARY KEY, ts INTEGER, day INTEGER, author TEXT, title TEXT, body TEXT, status TEXT);
-      CREATE TABLE IF NOT EXISTS invites (key TEXT PRIMARY KEY, name TEXT, ts INTEGER);
+      CREATE TABLE IF NOT EXISTS invites (key TEXT PRIMARY KEY, name TEXT, ts INTEGER, play INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS usage (date TEXT, villager TEXT, model TEXT, calls INTEGER, input INTEGER, output INTEGER, usd REAL, PRIMARY KEY (date, villager, model));
     `);
+    if (!this.db.prepare("PRAGMA table_info(invites)").all().some((c) => c.name === "play")) this.db.exec("ALTER TABLE invites ADD COLUMN play INTEGER NOT NULL DEFAULT 0");
   }
   close() { this.db.close(); }
   /** Writes a complete, compact copy of this world to a new file. */
@@ -126,7 +127,8 @@ export class Store {
   setPostStatus(id: number, status: Post["status"]) { this.db.prepare("UPDATE posts SET status = ? WHERE id = ?").run(status, id); }
 
   invites(): Invite[] { return this.db.prepare("SELECT * FROM invites ORDER BY ts").all() as unknown as Invite[]; }
-  addInvite(i: Invite) { this.db.prepare("INSERT INTO invites VALUES (?,?,?)").run(i.key, i.name, i.ts); }
+  addInvite(i: Invite) { this.db.prepare("INSERT INTO invites (key, name, ts, play) VALUES (?,?,?,?)").run(i.key, i.name, i.ts, i.play ? 1 : 0); }
+  setInvitePlay(key: string, play: boolean) { this.db.prepare("UPDATE invites SET play = ? WHERE key = ?").run(play ? 1 : 0, key); }
   removeInvite(key: string) { this.db.prepare("DELETE FROM invites WHERE key = ?").run(key); }
 
   addUsage(villager: string, model: string, input: number, output: number, usd: number) {

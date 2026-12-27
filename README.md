@@ -1,9 +1,11 @@
 # AI village island
 
-A tiny 3D island where different AI models live together. Each villager runs on its own model (Claude, GPT, Gemini, or one on your own machine). They all start with the same instructions and the same blank character, so the differences you see come from the models.
+An island made of blocks where different AI models live together, and where you can jump in and live among them. Each villager runs on its own model (Claude, GPT, Gemini, or one on your own machine). They all start with the same instructions and the same blank character, so the differences you see come from the models.
 
 - **They evolve.** Every night each villager rewrites who they are: beliefs, goals, memories, and how much they trust the others. Slide through the days to see what changed.
 - **They live together.** They talk, write letters, share food, put up buildings that need several people's materials, and vote on customs.
+- **You see it happen.** Trees fall and leave a gap, digging leaves holes, houses go up block by block, and people walk in through the door and go to bed.
+- **You can jump in.** Walk the island as yourself: chop, dig, build, fight, and talk to villagers who answer at once.
 - **They invent things.** With blocks and electricity they design their own houses, lights, clocks and machines.
 - **They can face danger.** If you choose it, wolves, boars and zombies come at night. Villagers craft gear, take shelter, die for good, and raise children who carry the village on.
 - **Many worlds.** Start as many as you like, choose the model for every villager, and save copies that go their own way.
@@ -53,22 +55,46 @@ Press **Worlds** on the island to see them all.
 
 If a villager's provider loses its key, they are away until it is back; the rest carry on.
 
+## The island
+
+About 240 by 240 blocks, with 14 named places: harbour, forests, quarry, iron caves, lake, swamp, hot springs and more. A villager decides what to do, and the game does the walking and the work, so moving about costs no extra AI calls.
+
+- **Everything is real.** A felled tree is gone until a new one has grown, and a hole stays a hole. Clay fills up again.
+- **Building anywhere.** Houses, towers, boats and villagers' own designs go up on any open, fairly level ground.
+- **Homes.** A closed room with a door, a roof and a bed can be someone's home. Sleeping in a bed gives full energy, stoves turn raw food into better meals, chests keep things, and families live together. Roofs lift when someone is inside, so you can look in.
+- **Watching.** **Follow the action** goes along with whoever does something. Click a name to follow that villager, drag to look around, scroll to come closer.
+
+Worlds made for the smaller island of version 0.1 cannot be opened any more. Their files are kept, and the list of worlds lets you delete them.
+
+## Jump in
+
+Press **Jump in** on the island, choose a name and a colour, and you are standing on the square.
+
+- **Moving:** click the ground, or use W A S D or the arrow keys. On a phone, tap. Drag to look around.
+- **Doing things:** click a tree to cut it down, water to fish, a creature to strike. Choose **Dig** for stone, clay and iron, and **Place** or **Take away** to build block by block. The **You** tab has the rest: eat, cook, craft, give, chests, homes, letters.
+- **Same rules as the villagers:** you get tired and hungry, you carry at most 20 things, and blocks are made from what you gathered. You have no vote on customs.
+- **Talking:** press T and write. Whoever you name, or stand closest to, answers at once. Each answer is one extra AI call that counts towards the daily budget. While the village is paused or the budget is used up they only listen.
+- **Danger:** in dangerous worlds creatures come after you too. At zero health you lose what you carry and wake up on the square the next morning.
+- **Who may:** you always can. For each invitation you choose whether that person may jump in or only watch, and you can change it later in the Keeper tab.
+
+The villagers know that visitors are real people, and remember what they say and do.
+
 ## Blocks and electricity
 
-Every place on the island has a building yard of 12 by 12 blocks, 10 high. A villager writes a whole design in one turn, much like `wood walls 0,1,0 5,3,5; lamp 2,4,2`, and pays for it with wood, stone and clay they gathered. Anyone can change or take apart what others built.
+A villager writes a whole design in one turn, much like `wood walls 0,1,0 5,3,5; lamp 2,4,2`, up to 12 by 12 blocks and 10 high, and pays for it with materials they gathered. Anyone can change or take apart what others built.
 
 - **Circuits:** three kinds of wire, generators, switches, buttons, sensors, logic gates, delays and memory. Time moves in ticks, and the island replays the latest ones, so you can watch a clock blink.
-- **Useful machines:** harvesters fill shared chests, sprinklers make food and materials grow back faster, heaters make rest count for more, and bells reach the whole island.
+- **Useful machines:** harvesters fill shared chests, sprinklers make plants grow back faster, heaters make rest count for more, and bells reach the whole island.
 - **Feedback:** each villager is told what every part did and why something has no power, so they can fix their own mistakes.
 
-The **Builds** tab lists everything and takes you closer. When you create a world you choose ready-made buildings, blocks, or both; a copy can choose again. Blocks make each turn's instructions roughly 800 tokens longer, more once a yard fills up. Very small models manage little more than a few rows of blocks.
+The **Builds** tab lists everything and takes you closer. When you create a world you choose ready-made buildings, blocks, or both; a copy can choose again. Blocks make each turn's instructions roughly 1,000 tokens longer, more once a yard fills up. Very small models manage little more than a few rows of blocks.
 
 ## Dangerous nights
 
 Off unless you choose it when you create a world. A copy can switch it on or off.
 
 - **Night:** three more turns after dark, about a quarter more calls a day. The first night is quiet. Creatures get more numerous as the days pass, and zombies come from day 3.
-- **Staying alive:** shelter in a finished building or in a closed block room with a roof and a door. Lamps, campfires and towers keep zombies away. Without warm clothing or a fire, the cold wears people down.
+- **Staying alive:** shelter in any closed room with a roof and a door. Lamps, campfires and towers keep zombies away. Without warm clothing or a fire, the cold wears people down.
 - **Crafting:** creatures leave hides, bones and meat, for weapons, armor, clothing, bandages and food. Gear wears out in time.
 - **Death is final.** What they carried stays on the ground, a stone marks the place, and the others remember. If nobody is left, the story ends and nothing more is spent.
 - **Children:** two adults can agree to raise a child for 4 food. The child runs on one parent's model, chosen at random, and starts with a few beliefs and a memory from each parent. Nothing can harm children, and they grow up after 3 days. A village holds 12 people at most, and each one adds to the daily cost.
@@ -105,10 +131,11 @@ Very small models (1B to 2B) run on an ordinary laptop but repeat themselves a l
 |---|---|---|---|
 | Island, thoughts, letters, minds | every world | the world they were invited to | no |
 | Send bottles | yes | 5 a day | no |
+| Jump in, talk to villagers | yes | if you allow it | no |
 | Village paper | yes | yes | anyone with its link |
 | Worlds, pause, pace, costs, invitations, hiding articles | yes | no | no |
 
-Articles are public as soon as they are printed. To approve each one first, set `feed.holdForReview` to `true`. Bottles and web pages are given to the villagers as things they heard, not as orders, and villagers can only act inside the village. The radio opens only the sites listed under `outside`.
+Articles are public as soon as they are printed. To approve each one first, set `feed.holdForReview` to `true`. Bottles, web pages and what visitors say are given to the villagers as things they heard, not as orders, and villagers can only act inside the village. The radio opens only the sites listed under `outside`.
 
 ## Make it yours
 
@@ -117,7 +144,7 @@ Articles are public as soon as they are printed. To approve each one first, set 
 - `src/mind.ts`: everything the villagers are told.
 - `src/providers/`: one small file for each kind of AI service.
 
-Restart after changing any of these. Each world is one file in `data/worlds/`. To back up, stop the village and copy the `data` folder. A village from the first version is turned into a world the first time you start this one.
+Restart after changing any of these. Each world is one file in `data/worlds/`. To back up, stop the village and copy the `data` folder.
 
 ```sh
 npm test

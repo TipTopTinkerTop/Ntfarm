@@ -39,6 +39,35 @@ button, input, select, textarea { font: inherit; color: inherit; }
 #hud h1 { font-size: 2.4rem; font-weight: 700; }
 #clock { font-size: 1.1rem; font-variant-numeric: tabular-nums; }
 #status:not(:empty) { margin-top: 8px; background: #12303ae0; padding: 6px 10px; border-radius: 8px; text-shadow: none; max-width: 24rem; }
+#play { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); display: grid; gap: 8px; justify-items: center; width: min(36rem, calc(100% - 28px)); z-index: 2; pointer-events: none; }
+#play > * { pointer-events: auto; }
+#play-note { background: #fff; color: #12303a; border-radius: 8px; padding: 7px 12px; max-width: 100%; }
+#play-note:empty { display: none; }
+#play-vitals { display: flex; gap: 6px; color: #fff; font-size: 14px; font-variant-numeric: tabular-nums; }
+#play-vitals span { background: #12303ae0; border-radius: 8px; padding: 5px 10px; display: flex; align-items: center; gap: 7px; }
+#play-vitals i { width: 46px; height: 6px; border-radius: 3px; background: linear-gradient(90deg, #7fd0d8 var(--v), #ffffff3a var(--v)); }
+#play-vitals .low { box-shadow: inset 0 -3px 0 #ff8d7a; }
+#play-tools { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
+#play button { background: #12303ae0; color: #fff; border: 0; border-radius: 8px; padding: 8px 14px; min-height: 42px; cursor: pointer; }
+#play button:hover { background: #12303a; }
+#play-tools button[aria-pressed="true"] { background: #fff; color: #12303a; font-weight: 700; }
+#play-talk { display: flex; gap: 6px; width: 100%; }
+#play-talk input { background: #fffffff0; color: #12303a; border: 0; min-width: 0; }
+#play-talk input::placeholder { color: #4d6870; opacity: 1; }
+#play-tip { position: absolute; left: 0; top: 0; z-index: 3; background: #12303ae0; color: #fff; font-size: 14px; padding: 4px 9px; border-radius: 6px; pointer-events: none; white-space: nowrap; }
+#jump { position: absolute; left: 20px; bottom: 74px; z-index: 4; width: min(24rem, calc(100% - 28px)); background: var(--panel); color: var(--ink); border-radius: 12px; padding: 18px; display: grid; gap: 12px; }
+#jump h2 { font-size: 1.4rem; }
+#jump .who { display: grid; grid-template-columns: 1fr auto; gap: 12px; }
+#jump input[type="color"] { display: block; width: 72px; height: 42px; padding: 3px; border: 1px solid var(--soft); border-radius: 8px; background: var(--raised); }
+#content .row > input[type="number"] { width: 5rem; }
+#content .row > select { width: auto; }
+.blocks { display: flex; flex-wrap: wrap; gap: 6px; }
+.blocks button { display: flex; align-items: center; gap: 7px; background: var(--raised); border: 1px solid var(--line); border-radius: 8px; padding: 5px 9px; min-height: 36px; cursor: pointer; font-size: 14.5px; }
+.blocks button.none { opacity: 0.6; }
+.blocks button[aria-pressed="true"], button.plain[aria-pressed="true"] { border-color: var(--act); box-shadow: inset 0 -3px 0 var(--act); }
+.label.villager.guest span { background: #fff; color: #12303a; }
+.playing #auto, .playing #overview, .playing #to-worlds { display: none; }
+.playing #stage-actions { left: auto; right: 20px; bottom: auto; top: 16px; }
 #stage-actions { position: absolute; left: 20px; bottom: 18px; display: flex; gap: 8px; }
 #stage-actions button { background: #12303ae0; color: #fff; border: 0; border-radius: 8px; padding: 9px 14px; min-height: 42px; cursor: pointer; }
 #stage-actions button:hover { background: #12303a; }
@@ -145,6 +174,13 @@ body.paper { height: auto; }
   .label.place { font-size: 12px; }
   .label.villager p { max-width: 160px; font-size: 12px; }
   #stage-actions { left: 14px; bottom: 12px; }
+  .playing #stage-actions { right: 14px; top: 10px; }
+  #jump { left: 14px; bottom: 12px; }
+  #play { bottom: 8px; gap: 5px; }
+  #village:has(.playing) { grid-template-rows: 60dvh minmax(0, 1fr); }
+  #play-vitals { font-size: 12px; } #play-vitals i { width: 24px; } #play-vitals span { padding: 2px 8px; }
+  #play button { padding: 6px 10px; }
+  #play-note { font-size: 14px; padding: 5px 10px; }
   #worlds { padding-top: 24px; }
   .member { grid-template-columns: 44px minmax(0, 1fr) auto; }
   .member .pick { grid-column: 1 / -1; grid-row: 2; }

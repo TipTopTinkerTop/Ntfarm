@@ -73,7 +73,7 @@ export function createPlayback({ seconds, knows, start, during, end }) {
     },
     clear() { queues.clear(); },
     /** Where someone's first waiting walk begins. */
-    first: (who) => all().find((s) => s.act[0] === "walk" && s.act[1] === who)?.act[2].slice(0, 3),
+    first: (who) => all().find((s) => ["walk", "stroll"].includes(s.act[0]) && s.act[1] === who)?.act[2].slice(0, 3),
     get length() { return all().length; },
   };
 }

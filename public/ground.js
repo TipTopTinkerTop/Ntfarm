@@ -139,6 +139,14 @@ export function createGround(scene) {
     },
     /** Keeps the view of this point clear, or of nothing with null. */
     clear(p, wide = 3.4) { if (p) focus.value.set(p.x, p.y, p.z, wide); else focus.value.w = 0; },
+    /** Whether a block is left out of the picture right now, seen from `eye`. */
+    hides(x, y, z, id, eye) {
+      if (cut && y > cut.y && Math.hypot(x - cut.x, z - cut.z) < cut.r) return true;
+      const f = focus.value;
+      if (!f.w || y < f.y + 0.4 || !["bark", "leaf"].includes(LOOK[id]?.[2])) return false;
+      const to = [eye.x - f.x, eye.y - f.y, eye.z - f.z], off = [x + 0.5 - f.x, y + 0.5 - f.y, z + 0.5 - f.z], along = (off[0] * to[0] + off[1] * to[1] + off[2] * to[2]) / (to[0] ** 2 + to[1] ** 2 + to[2] ** 2);
+      return along > 0.03 && along < 1 && Math.hypot(...off.map((n, i) => n - to[i] * along)) < f.w;
+    },
     /** Opens the ground above someone who is underground, or closes it again with null. */
     open(at) {
       if (at ? cut && Math.hypot(cut.x - at.x, cut.z - at.z) < 5 && cut.y === at.y : !cut) return;

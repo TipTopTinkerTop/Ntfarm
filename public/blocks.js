@@ -134,6 +134,8 @@ export function createBuilds({ scene, rules, daysToRipen, anchors, labelFor, onL
   return {
     add, drop,
     get: (id) => drawn.get(id)?.b,
+    /** Whether a block belongs to a roof that is lifted right now. */
+    hides: (id, at) => { const y = drawn.get(id); return !!y && y.fade < 0.5 && y.b.roof !== null && spot(at)[1] >= y.b.roof; },
     all: () => [...drawn.values()].map((y) => y.b),
     clear() { for (const id of [...drawn.keys()]) drop(id); },
     /** Puts blocks in place and takes others away. */

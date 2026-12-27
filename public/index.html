@@ -23,14 +23,22 @@
 <main id="worlds" hidden></main>
 <div id="village" hidden>
   <section id="stage" aria-label="The island">
-    <canvas id="view"></canvas>
+    <canvas id="view" tabindex="-1"></canvas>
     <div id="labels"></div>
     <header id="hud">
       <h1 id="village-name"></h1>
       <p id="clock"></p>
       <p id="status" role="status"></p>
     </header>
-    <div id="stage-actions"><button id="to-worlds" hidden>Worlds</button><button id="auto" aria-pressed="true">Follow the action</button><button id="overview">Whole island</button></div>
+    <div id="play-tip" hidden></div>
+    <section id="play" aria-label="You on the island" hidden>
+      <p id="play-note" role="status"></p>
+      <div id="play-vitals"></div>
+      <div id="play-tools" role="group" aria-label="What a click does"></div>
+      <form id="play-talk"><input id="play-words" maxlength="400" autocomplete="off" aria-label="Say something"><button>Say</button></form>
+    </section>
+    <form id="jump" aria-label="Jump in" hidden></form>
+    <div id="stage-actions"><button id="to-worlds" hidden>Worlds</button><button id="jump-in" hidden>Jump in</button><button id="leave" hidden>Leave the island</button><button id="auto" aria-pressed="true">Follow the action</button><button id="overview">Whole island</button></div>
   </section>
   <aside id="panel">
     <nav id="tabs" role="tablist" aria-label="Village"></nav>

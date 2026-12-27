@@ -1,14 +1,15 @@
 import { missingCredential, villagerId, type Config, type Island, type VillagerConfig } from "./config.ts";
 import type { Ledger, Store, VillageEvent } from "./db.ts";
+import * as guests from "./guests.ts";
 import { bedtime } from "./homes.ts";
-import { parseMove, parseReflection, REFLECTION_SCHEMA, reflectionPrompt, systemPrompt, turnPrompt, turnSchema } from "./mind.ts";
+import { parseMove, parseReflection, parseReply, REFLECTION_SCHEMA, reflectionPrompt, REPLY_SCHEMA, replyPrompt, systemPrompt, turnPrompt, turnSchema } from "./mind.ts";
 import type { Outside } from "./outside.ts";
 import { Declined, makeThink, type Think } from "./providers/index.ts";
 import { Village, type Villager, type WorldState } from "./world.ts";
 
 export type Status = "running" | "resting" | "paused" | "budget" | "unwatched" | "empty" | "ended" | "trouble";
 export interface Problem { message: string; count: number; until: number }
-export type SimMessage = ({ type: "acts" } & NonNullable<ReturnType<Village["takeActs"]>>) | { type: "event"; event: VillageEvent } | { type: "state" } | { type: "thinking"; id: string | null };
+export type SimMessage = ({ type: "acts" } & NonNullable<ReturnType<Village["takeActs"]>>) | { type: "event"; event: VillageEvent } | { type: "state" } | { type: "thinking"; ids: string[] };
 
 export class Simulation {
   config: Config;
@@ -18,7 +19,11 @@ export class Simulation {
   /** Villagers in the config whose provider is not ready. */
   waiting: { name: string; model: string; color: string; reason: string }[] = [];
   problems = new Map<string, Problem>();
-  thinking: string | null = null;
+  /** Whose AI is at work right now: whoever has the turn, and those who are answering someone. */
+  get thinking(): string[] { return [...(this.turnOf ? [this.turnOf] : []), ...this.answering]; }
+  private turnOf: string | null = null;
+  private answering = new Set<string>();
+  private unsaved: NodeJS.Timeout | null = null;
   watchers: () => number = () => 0;
   onMessage: (m: SimMessage) => void = () => {};
   /** A child was born, so the world's line-up has grown. */
@@ -115,6 +120,7 @@ export class Simulation {
       last = status;
       const began = Date.now();
       if (status === "running" && !this.busy) await this.step();
+      if (this.loop !== mine) return; // stopped meanwhile
       const wait = status === "running" ? Math.max(50, this.turnSeconds * 1000 - (Date.now() - began)) : 1000;
       await new Promise<void>((r) => { const t = setTimeout(r, wait); this.wake = () => { clearTimeout(t); r(); }; });
     }
@@ -122,11 +128,63 @@ export class Simulation {
   stop() {
     this.loop++;
     this.active = false;
+    for (const v of this.village.state.guests) guests.leave(this.village, v);
+    if (this.unsaved) this.save();
+    this.show();
     this.wake();
     this.onMessage({ type: "state" });
   }
   /** Resolves once no turn is in progress and everything is saved. */
-  idle(): Promise<void> { return this.busy ? new Promise((r) => this.whenIdle.push(r)) : Promise.resolve(); }
+  idle(): Promise<void> { if (this.unsaved) this.save(); return this.busy || this.answering.size ? new Promise((r) => this.whenIdle.push(r)) : Promise.resolve(); }
+  private settled() { if (!this.busy && !this.answering.size) for (const done of this.whenIdle.splice(0)) done(); }
+  private save() {
+    if (this.unsaved) clearTimeout(this.unsaved);
+    this.unsaved = null;
+    this.store.set("world", this.village.state);
+  }
+  private tellThinking() { this.onMessage({ type: "thinking", ids: this.thinking }); }
+
+  /** Lets someone from outside do something right away, between the villagers' turns. */
+  async visit<T>(what: (village: Village) => T | Promise<T>, quiet = false): Promise<T> {
+    try { return await what(this.village); }
+    finally {
+      this.show();
+      if (this.active) this.unsaved ??= setTimeout(() => { this.save(); this.onMessage({ type: "state" }); }, 1500);
+      if (!quiet) this.onMessage({ type: "state" });
+    }
+  }
+  /** Someone from outside says something aloud. The villager they turn to answers at once, which costs one extra AI call. Returns who will answer, or why nobody does. */
+  talk(from: Villager, words: string, to = ""): { to?: string; note?: string } {
+    const { village } = this, heard = village.speak(from, words), near = heard.filter((o) => !o.human).sort((a, b) => Math.hypot(a.x - from.x, a.z - from.z) - Math.hypot(b.x - from.x, b.z - from.z));
+    const v = near.find((o) => o.id === to) ?? near.find((o) => new RegExp(`(^|[^\\p{L}])${o.name.replace(/[^\p{L}\p{N} ]/gu, ".")}($|[^\\p{L}])`, "iu").test(words)) ?? near[0];
+    if (!v) return { note: heard.length ? "" : "Nobody is close enough to hear you." };
+    if (this.status !== "running") return { note: this.status === "paused" ? "The village is paused, so nobody answers. They will remember what you said." : this.status === "budget" ? "Today's budget is used up, so nobody can answer. They will remember what you said." : "Nobody can answer right now. They will remember what you said." };
+    if (this.resting(v)) return { note: `${v.name} cannot reach their AI model right now. They will remember what you said.` };
+    if (this.answering.has(v.id)) return { note: `${v.name} is still thinking about the last thing they heard.` };
+    void this.reply(v, from, words);
+    return { to: v.id };
+  }
+  private async reply(v: Villager, from: Villager, words: string) {
+    this.answering.add(v.id);
+    this.tellThinking();
+    try {
+      const said = parseReply(await this.ask(v, "reply", REPLY_SCHEMA, replyPrompt(this.village, v, from, words)));
+      if (!this.village.state.villagers.includes(v)) return;
+      if (said.thought) this.log({ kind: "thought", actor: v.id, place: v.place, text: said.thought, data: null });
+      if (said.say) this.village.speak(v, said.say);
+      else this.log({ kind: "quiet", actor: v.id, place: v.place, text: `looked at ${from.name}, but said nothing`, data: null });
+      this.problems.delete(v.id);
+      if (this.active) this.save();
+    } catch (e) {
+      if (e instanceof Declined) this.village.remember(v, `I did not know what to say to ${from.name}.`);
+      else this.trouble(v, e as Error);
+      if (this.active) this.log({ kind: "quiet", actor: v.id, place: v.place, text: `looked at ${from.name}, but found no words`, data: null });
+    } finally {
+      this.answering.delete(v.id);
+      this.settled();
+      this.tellThinking();
+    }
+  }
   /** Notes something in the story that villagers do not know about. */
   notice(text: string) { this.log({ kind: "notice", actor: null, place: null, text, data: null }); }
 
@@ -142,8 +200,8 @@ export class Simulation {
       const v = s.villagers[s.next]!;
       const night = s.round >= this.village.rounds;
       if (!this.resting(v)) {
-        this.thinking = v.id;
-        this.onMessage({ type: "thinking", id: v.id });
+        this.turnOf = v.id;
+        this.tellThinking();
         try {
           await (night ? this.reflect(v) : this.turn(v));
           if (night) this.village.runBuilds();
@@ -154,19 +212,19 @@ export class Simulation {
           v.sheltered = true;
         }
       } else v.sheltered = true; // nobody should die because their AI service is down
-      s.next++;
+      if (s.villagers.includes(v)) s.next = s.villagers.indexOf(v) + 1; // someone who died has already left the line
       if (s.next >= s.villagers.length) {
         s.next = 0;
         if (night) this.village.startDay();
         else if (this.village.endRound() && s.villagers.length) this.log({ kind: "night", actor: null, place: null, text: this.config.danger ? `The night of day ${s.day} is over. The survivors look back.` : `Night falls on day ${s.day}. The villagers look back.`, data: null });
       }
-      this.store.set("world", s);
+      this.save();
     } finally {
       this.busy = false;
-      this.thinking = null;
-      for (const done of this.whenIdle.splice(0)) done();
+      this.turnOf = null;
+      this.settled();
       this.show();
-      this.onMessage({ type: "thinking", id: null });
+      this.tellThinking();
       this.onMessage({ type: "state" });
     }
   }
@@ -181,12 +239,15 @@ export class Simulation {
   }
   private async turn(v: Villager) {
     const move = parseMove(await this.ask(v, "turn", turnSchema(this.village), turnPrompt(this.village, v, this.store.afloat())));
+    if (!this.village.state.villagers.includes(v)) return; // died while thinking
     if (move.thought) this.log({ kind: "thought", actor: v.id, place: v.place, text: move.thought, data: null });
     await this.village.act(v, move);
   }
   private async reflect(v: Villager) {
     if (!this.config.danger) { bedtime(this.village, v); this.show(); }
-    v.mind = parseReflection(await this.ask(v, "reflection", REFLECTION_SCHEMA, reflectionPrompt(this.village, v)), this.village, v);
+    const text = await this.ask(v, "reflection", REFLECTION_SCHEMA, reflectionPrompt(this.village, v));
+    if (!this.village.state.villagers.includes(v)) return;
+    v.mind = parseReflection(text, this.village, v);
     this.store.saveSnapshot(v.id, this.village.state.day, v.mind);
     this.log({ kind: "diary", actor: v.id, place: v.place, text: v.mind.diary, data: { mood: v.mind.mood } });
   }

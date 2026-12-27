@@ -1,4 +1,4 @@
-import { ID, type Spot } from "../public/land.js";
+import { ID, idOfPart, type Spot } from "../public/land.js";
 import * as blocks from "./blocks.ts";
 import type { Island } from "./config.ts";
 import type { Does } from "./gear.ts";
@@ -43,14 +43,7 @@ export function blueprint(island: Island, design: string[]) {
 /** What each block is to someone walking by. */
 function idOf(village: Village, b: Build) {
   const { kinds } = village.island.blocks, ajar = blocks.openDoors(b, village.island.blocks);
-  return (block: blocks.Block, at: string) => {
-    switch (kinds[block.k]?.part) {
-      case "wire": case "sign": case "switch": case "button": case "torch": return ID.AIR;
-      case "door": return ajar.has(at) ? ID.AIR : ID.DOOR;
-      case "crop": return ripe(village, b, at) ? ID.RIPE : ID.CROP;
-      default: return ID.BUILT;
-    }
-  };
+  return (block: blocks.Block, at: string) => { const id = idOfPart(kinds[block.k]?.part); return id === ID.DOOR && ajar.has(at) ? ID.AIR : id === ID.CROP && ripe(village, b, at) ? ID.RIPE : id; };
 }
 export const ripe = (village: Village, b: Build, at: string) => village.state.day - (b.picked[at] ?? -99) >= village.island.plants.crop!.daysBack;
 export const lay = (village: Village, b: Build) => village.land.setBlocks(b, b.blocks, idOf(village, b));
@@ -62,14 +55,14 @@ export function roomAt(village: Village, p: { x: number; y: number; z: number })
   const b = village.buildAt(p.x, p.z), room = b && rooms(village, b).find((r) => r.cells.has(`${p.x - b.x},${p.y - b.y},${p.z - b.z}`));
   return room ? { build: b!, room } : null;
 }
-export const inside = (village: Village, b: Build) => village.state.villagers.filter((v) => roomAt(village, v)?.build === b);
-export const residents = (village: Village, b: Build) => village.state.villagers.filter((v) => v.home === b.id);
+export const inside = (village: Village, b: Build) => village.people.filter((v) => roomAt(village, v)?.build === b);
+export const residents = (village: Village, b: Build) => village.everyone.filter((v) => v.home === b.id);
 /** Beds are counted for adults; a child sleeps close to its parents. */
 export const freeBeds = (village: Village, b: Build) => rooms(village, b).reduce((n, r) => n + r.beds.length, 0) - residents(village, b).filter((v) => !v.child).length;
 
 // Finding room
 
-const RADIUS = 34;
+const RADIUS = 34, PLOT = 9;
 /** Free, fairly level ground for something this large, as close as possible. Nothing living is cleared away for it. */
 export function findSite(village: Village, near: { x: number; z: number }, w: number, d: number, afloat = false): Spot | null {
   const { land, island } = village, { S, sea } = land, x0 = near.x - RADIUS - 2, z0 = near.z - RADIUS - 2, n = RADIUS * 2 + 20;
@@ -183,7 +176,7 @@ export function build(village: Village, v: Villager, target: string, name: strin
 
 /** Carries out someone's own design: a new thing on free ground, or a change to something close by. */
 export function placeBlocks(village: Village, v: Villager, name: string, design: string, does: Does): string {
-  const { island, land } = village, rules = island.blocks, near = village.nearBuilds(v).filter((b) => !b.landmark && !b.afloat && !total(b.missing));
+  const { island } = village, rules = island.blocks, near = village.nearBuilds(v).filter((b) => !b.landmark && !b.afloat && !total(b.missing));
   const marks = village.state.builds.filter((b) => b.name.toLowerCase() === name.toLowerCase());
   if (marks.some((b) => b.landmark)) return `The ${name} has always been here, and I left it as it is.`;
   const onlyRemoves = /^\s*(remove|clear|delete)\b/i.test(design) && !design.split(/[;\n]/).some((l) => l.trim() && !/^\s*(remove|clear|delete)\b/i.test(l));
@@ -202,30 +195,12 @@ export function placeBlocks(village: Village, v: Villager, name: string, design:
     approach(village, v, { x: at[0], z: at[2], w, d });
     b = begin(village, { name: name || uniqueName(village, `${v.name}'s work`), by: v.id, x: at[0], y: at[1], z: at[2], w, d });
   } else {
-    if (w > b.w || d > b.d) {
-      for (let x = b.x; x < b.x + w; x++) for (let z = b.z; z < b.z + d; z++) {
-        if (x < b.x + b.w && z < b.z + b.d) continue;
-        const f = land.plantAt.get(x + land.S * z), g = land.ground(x, z);
-        if (land.siteAt.has(x + land.S * z) || g < 0 || Math.abs(g - b.y) > 3 || (f && !(f.id in land.changes.gone))) return `I wanted to make "${b.name}" larger, but something is in the way ${x >= b.x + b.w ? "to the east" : "to the south"}.`;
-      }
-      Object.assign(b, { w, d });
-      land.addSite(b);
-      village.play("site", null, plot(b));
-      village.changed();
-    }
+    const blocked = grow(village, b, w, d);
+    if (blocked) return `I wanted to make "${b.name}" larger, but something is in the way ${blocked}.`;
     approach(village, v, b);
   }
-  v.blocks = hand;
-  v.inventory = goods;
-  const before = b.blocks, new_: Cells = Object.entries(trial.blocks).filter(([at, x]) => before[at] !== x), gone = Object.keys(before).filter((at) => !trial.blocks[at]);
-  b.blocks = trial.blocks;
-  b.memory = trial.memory;
-  for (const [at, x] of new_) if (rules.kinds[x.k]?.part === "crop") b.picked[at] = village.state.day;
-  for (const at of gone) delete b.picked[at];
-  if (!b.builders.includes(v.id)) b.builders.push(v.id);
+  const { new_, gone } = commit(village, v, b, trial, hand, goods);
   v.energy = clamp(v.energy - 10 - Math.floor((new_.length + gone.length) / island.blocksPerEnergy), 0, 100);
-  settle(village, b, v.id, new_, gone);
-  village.count(v, "blocks", new_.length);
   village.count(v, "removed", total(r.removed));
   const what = [placed && `placed ${placed} for "${b.name}"`, removed && `removed ${removed}${placed ? "" : ` from "${b.name}"`}`].filter(Boolean).join(" and ");
   does("blocks", what, { build: b.id, design: clip(design.trim(), 3000), problems: r.problems.slice(0, 6) });
@@ -234,10 +209,78 @@ export function placeBlocks(village: Village, v: Villager, name: string, design:
   if (!Object.keys(b.blocks).length) removeBuild(village, b);
   return `I ${what}, ${where}.${trouble}`;
 }
-function removeBuild(village: Village, b: Build) {
+/** Makes room for a larger build to the east and south. Returns which side is blocked, or null. */
+function grow(village: Village, b: Build, w: number, d: number): string | null {
+  const { land } = village;
+  if (w <= b.w && d <= b.d) return null;
+  for (let x = b.x; x < b.x + w; x++) for (let z = b.z; z < b.z + d; z++) {
+    if (x < b.x + b.w && z < b.z + b.d) continue;
+    const f = land.plantAt.get(x + land.S * z), g = land.ground(x, z);
+    if (land.siteAt.has(x + land.S * z) || g < 0 || Math.abs(g - b.y) > 3 || (f && !(f.id in land.changes.gone))) return x >= b.x + b.w ? "to the east" : "to the south";
+  }
+  Object.assign(b, { w, d });
+  land.addSite(b);
+  village.play("site", null, plot(b));
+  village.changed();
+  return null;
+}
+/** Puts a design that has been tried out in place. */
+function commit(village: Village, v: Villager, b: Build, trial: blocks.Yard, hand: Record<string, number>, goods: Record<string, number>) {
+  const rules = village.island.blocks;
+  v.blocks = hand;
+  v.inventory = goods;
+  const before = b.blocks, new_: Cells = Object.entries(trial.blocks).filter(([at, x]) => before[at] !== x), gone = Object.keys(before).filter((at) => !trial.blocks[at]);
+  b.blocks = trial.blocks;
+  b.memory = trial.memory;
+  for (const [at, x] of new_) if (rules.kinds[x.k]?.part === "crop") b.picked[at] = village.state.day;
+  for (const at of gone) delete b.picked[at];
+  if (!b.builders.includes(v.id)) b.builders.push(v.id);
+  settle(village, b, v.id, new_, gone);
+  village.count(v, "blocks", new_.length);
+  return { new_, gone };
+}
+/** Changes a build in small steps, for someone who places blocks by hand. Returns what went wrong, or an empty string. */
+export function changeBlocks(village: Village, v: Villager, b: Build, command: string): string {
+  const hand = { ...(v.blocks ?? {}) }, goods = { ...v.inventory }, trial: blocks.Yard = { ...b, blocks: { ...b.blocks }, memory: { ...b.memory } };
+  const r = blocks.build(trial, village.island.blocks, command, hand, goods);
+  if (r.problems.length) return r.problems[0]!;
+  if (!total(r.placed) && !total(r.removed)) return "There is nothing there to take away.";
+  commit(village, v, b, trial, hand, goods);
+  if (!Object.keys(b.blocks).length) removeBuild(village, b);
+  return "";
+}
+/** Marks out a plot around a spot, as large as the free and fairly level ground allows. A plot next to a build of the same person grows instead. */
+export function stake(village: Village, v: Villager, [x, y, z]: Spot, name: string): Build | string {
+  const { land, state, island } = village, most = PLOT;
+  for (const b of state.builds) {
+    if (b.type || b.landmark || boxGap(b, x, z) !== 1 || x < b.x || z < b.z || Math.abs(y - b.y) > 2) continue;
+    const w = Math.max(b.w, x - b.x + 1), d = Math.max(b.d, z - b.z + 1);
+    if (w <= island.blocks.size[0]! && d <= island.blocks.size[2]! && !grow(village, b, w, d)) return b;
+  }
+  const level = land.ground(x, z);
+  if (level < 0 || Math.abs(level - y) > 1) return "Start on the ground.";
+  const free = (i: number, j: number) => {
+    const g = land.ground(i, j), f = land.plantAt.get(i + land.S * j);
+    return g >= 0 && Math.abs(g - level) <= 1 && !land.siteAt.has(i + land.S * j) && !(f && !(f.id in land.changes.gone)) && !island.places.some((p) => Math.abs(p.x - i) < 4 && Math.abs(p.z - j) < 4);
+  };
+  if (!free(x, z)) return "There is no room to build there.";
+  let [x0, x1, z0, z1] = [x, x, z, z];
+  const column = (i: number) => { for (let j = z0; j <= z1; j++) if (!free(i, j)) return false; return true; }, row = (j: number) => { for (let i = x0; i <= x1; i++) if (!free(i, j)) return false; return true; };
+  for (let k = 0; k < most; k++) {
+    if (x1 - x0 + 1 < most && column(x0 - 1)) x0--;
+    if (x1 - x0 + 1 < most && column(x1 + 1)) x1++;
+    if (z1 - z0 + 1 < most && row(z0 - 1)) z0--;
+    if (z1 - z0 + 1 < most && row(z1 + 1)) z1++;
+  }
+  const b = begin(village, { name: uniqueName(village, name || `${v.name}'s build`), by: v.id, x: x0, y: level, z: z0, w: x1 - x0 + 1, d: z1 - z0 + 1 });
+  village.emit({ kind: "build", actor: v.id, place: v.place, text: `began to build "${b.name}"`, data: { build: b.id } });
+  for (const o of village.near(v)) if (o !== v) village.remember(o, `${v.name} began to build "${b.name}" ${village.whereIs(b)}.`);
+  return b;
+}
+export function removeBuild(village: Village, b: Build) {
   village.state.builds.splice(village.state.builds.indexOf(b), 1);
   village.land.removeSite(b);
-  for (const v of village.state.villagers) if (v.home === b.id) v.home = undefined;
+  for (const v of village.everyone) if (v.home === b.id) v.home = undefined;
   village.play("unsite", null, b.id);
   village.changed();
   village.makeRoom();

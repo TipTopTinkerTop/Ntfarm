@@ -1,6 +1,6 @@
 {
   "name": "ai-village-island",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "A tiny island village where different AI models live together, change over time, and talk with the outside world.",
   "type": "module",

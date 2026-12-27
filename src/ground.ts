@@ -1,4 +1,4 @@
-import { ID, PLANTS, SIDES, type Plant, type Spot } from "../public/land.js";
+import { ID, PLANTS, SIDES, plantCells, type Plant, type Spot } from "../public/land.js";
 import * as blocks from "./blocks.ts";
 import { boxGap, cellOf, lay, ripe, type Build } from "./builds.ts";
 import { best, wearOut, type Does } from "./gear.ts";
@@ -33,7 +33,7 @@ function diggable(village: Village, x: number, y: number, z: number, id: number)
     const f = land.plantAt.get(nx + land.S * nz);
     if (standing(village, f) && f.y >= ny) continue;
     if ([[0, 0], ...SIDES].some(([a, b]) => land.siteAt.has(nx + a! + land.S * (nz + b!)))) continue;
-    if (island.places.some((p) => Math.abs(p.x - nx) < CLEAR && Math.abs(p.z - nz) < CLEAR) || village.state.villagers.some((o) => o.x === nx && o.z === nz)) continue;
+    if (island.places.some((p) => Math.abs(p.x - nx) < CLEAR && Math.abs(p.z - nz) < CLEAR) || village.people.some((o) => o.x === nx && o.z === nz)) continue;
     out.push([nx, ny, nz]);
   }
   return out;
@@ -84,17 +84,22 @@ export function gatherable(village: Village, v: Villager): { can: string[]; cann
   return { can, cannot };
 }
 
-export function gather(village: Village, v: Villager, res: string, does: Does): string {
-  const { island, state } = village, tool = best(village, v, "tool", "more", res), more = tool?.[1].more ?? 0;
+export function gather(village: Village, v: Villager, res: string, does: Does, at?: Spot): string {
+  const { island, state, land } = village, tool = best(village, v, "tool", "more", res), more = tool?.[1].more ?? 0;
   const room = () => island.carryLimit - village.carried(v), day = state.day;
-  const reach = (max: number) => village.walk(v, (x, y, z) => offers(village, res, x, y, z), null, max);
+  // Someone who points at a tree or a block wants that one first.
+  const wantedPlant = at && land.plants.find((f) => standing(village, f) && Math.abs(f.x - at[0]) < 4 && Math.abs(f.z - at[2]) < 4 && !!PLANTS[f.kind]!.tree === (res === "wood") && plantCells(f).some(([x, y, z]) => x === at[0] && y === at[1] && z === at[2]));
+  const first = <T>(list: T[], is: (x: T) => boolean) => [...list.filter(is), ...list.filter((x) => !is(x))];
+  const pointed = (x: number, y: number, z: number) => (wantedPlant ? plantsBeside(village, x, y, z, (f) => f === wantedPlant).length > 0 : !!at && res in DIG && diggable(village, x, y, z, DIG[res]!).some((c) => c.join() === at.join()));
+  if (at) village.walk(v, pointed, { x: at[0], z: at[2] }, island.reach);
+  const reach = (max: number) => offers(village, res, v.x, v.y, v.z) || village.walk(v, (x, y, z) => offers(village, res, x, y, z), null, max);
   if (!reach(island.reach)) return `I looked for ${res}, but found none close by.`;
   const gives = (kind: string) => { const n = island.plants[PLANTS[kind]!.tree ? "tree" : kind]!.gives!; return v.child ? Math.ceil(n / 2) : n; };
   const keep = (n: number) => { n = Math.min(n, room()); v.inventory[res] = (v.inventory[res] ?? 0) + n; got += n; };
   let got = 0, how = "";
   const wanted = Math.min(room(), (v.child ? 1 : island.gatherAmount) + more);
   if (res === "wood") {
-    const f = plantsBeside(village, v.x, v.y, v.z, (x) => !!PLANTS[x.kind]!.tree)[0]!;
+    const f = first(plantsBeside(village, v.x, v.y, v.z, (x) => !!PLANTS[x.kind]!.tree), (x) => x === wantedPlant)[0]!;
     village.change(["gone", f.id, day], v.id);
     keep(gives(f.kind) + more);
     how = `cut down ${f.kind === "oak" ? "an oak" : `a ${f.kind}`} and got`;
@@ -106,13 +111,13 @@ export function gather(village: Village, v: Villager, res: string, does: Does): 
     how = "caught";
   } else if (res === "fruit") {
     do {
-      const f = plantsBeside(village, v.x, v.y, v.z, (x) => hasFruit(village, x))[0], crop = cropsBeside(village, v.x, v.y, v.z)[0];
+      const f = first(plantsBeside(village, v.x, v.y, v.z, (x) => hasFruit(village, x)), (x) => x === wantedPlant)[0], crop = cropsBeside(village, v.x, v.y, v.z)[0];
       if (f) { village.change(["pick", f.id, day], v.id); keep(gives(f.kind)); } else if (crop) { reap(village, crop[0], crop[1], v.id); keep(1); }
     } while (got < wanted && reach(10));
     how = "picked";
   } else {
     do {
-      for (const at of diggable(village, v.x, v.y, v.z, DIG[res]!)) if (got < wanted) { village.change(["dig", at.join(","), day], v.id); keep(1); }
+      for (const cell of first(diggable(village, v.x, v.y, v.z, DIG[res]!), (c) => c.join() === at?.join())) if (got < wanted) { village.change(["dig", cell.join(","), day], v.id); keep(1); }
     } while (got < wanted && reach(10));
     how = res === "iron" ? "mined" : "dug out";
   }
@@ -168,7 +173,7 @@ export function regrow(village: Village) {
   const { state, island, land } = village, { gone, picked, dug } = state.land, day = state.day;
   const wet = state.builds.filter((b) => blocks.powered(b, island.blocks, "grow").length);
   const watered = (x: number, z: number) => wet.some((b) => boxGap(b, x, z) <= MACHINE_REACH);
-  const blocked = (x: number, z: number) => land.siteAt.has(x + land.S * z) || village.state.villagers.some((v) => v.x === x && v.z === z);
+  const blocked = (x: number, z: number) => land.siteAt.has(x + land.S * z) || village.people.some((v) => v.x === x && v.z === z);
   for (const [list, back] of [[gone, "back"], [picked, "ripe"]] as const) for (const id of Object.keys(list)) {
     const f = land.plants[Number(id)]!;
     if (watered(f.x, f.z)) list[id]!--;

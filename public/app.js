@@ -1,14 +1,15 @@
 import { createScene } from "/scene.js";
 import { $, api, h, swatch, when } from "/ui.js";
+import { createPlay } from "/play.js";
 import { drawWorlds } from "/worlds.js";
 
 let builds = [], buildsAt = "";
-let state, island, scene, events = [], moreEvents = true;
+let state, island, scene, play, myName = "", events = [], moreEvents = true;
 let tab = "story", chosen = null, detail = null, dayIndex = null, showThoughts = true;
-const TABS = [["story", "Story"], ["people", "Villagers"], ["compare", "Compare"], ["builds", "Builds"], ["paper", "Paper"], ["bottles", "Bottles"], ["keeper", "Keeper"]];
+const TABS = [["you", "You"], ["story", "Story"], ["people", "Villagers"], ["compare", "Compare"], ["builds", "Builds"], ["paper", "Paper"], ["bottles", "Bottles"], ["keeper", "Keeper"]];
 
 const clock = (x) => `${String(Math.floor(x)).padStart(2, "0")}:${String(Math.round((x % 1) * 60)).padStart(2, "0")}`;
-const find = (id) => state.villagers.find((v) => v.id === id) ?? state.away.find((v) => v.id === id) ?? state.graves.find((v) => v.id === id);
+const find = (id) => state.villagers.find((v) => v.id === id) ?? state.away.find((v) => v.id === id) ?? state.graves.find((v) => v.id === id) ?? state.guests.find((v) => v.id === id);
 const nameOf = (id) => find(id)?.name ?? id;
 const placeName = (id) => island.places.find((p) => p.id === id)?.name ?? id;
 const homeOf = (v) => builds.find((b) => b.id === v.home);
@@ -32,7 +33,7 @@ function drawHud() {
   $("status").textContent = [state.demo && "Demo: these villagers follow a script. No AI is running.", STATUS[state.status]].filter(Boolean).join(" ");
 }
 function drawTabs() {
-  $("tabs").replaceChildren(...TABS.filter(([k]) => (k !== "keeper" || state.role === "keeper")).map(([k, label]) =>
+  $("tabs").replaceChildren(...TABS.filter(([k]) => (k === "keeper" ? state.role === "keeper" : k !== "you" || play?.on)).map(([k, label]) =>
     h("button", { role: "tab", id: `tab-${k}`, "aria-selected": String(tab === k), "aria-controls": "content", onclick: () => open(k) }, label)));
   $("content").setAttribute("aria-labelledby", `tab-${tab}`);
 }
@@ -88,11 +89,14 @@ function peopleView() {
   return h("div", {}, state.villagers.map((v) => h("button", { className: "person", onclick: () => pick(v.id) }, dot(v.id), h("span", { className: "tight" },
     h("span", { className: "row between" }, h("strong", {}, v.name, v.child && " (child)"), h("span", { className: "soft small" }, v.model)),
     h("span", {}, v.mind.identity), h("span", { className: "soft small" }, `${v.mind.mood}, ${whereIs(v)}${state.danger ? `, health ${v.health}` : ""}`)))),
+  state.guests.filter((g) => !g.out).map((g) => h("div", { className: "person" }, dot(g.id), h("span", { className: "tight" }, h("strong", {}, g.name), h("span", { className: "soft small" }, `A real person, visiting. ${g.down ? "Knocked out until morning" : whereIs(g).replace(/^./, (c) => c.toUpperCase())}.`)))),
   state.waiting.map((w) => h("div", { className: "person" }, h("span", { className: "dot", color: w.color }), h("span", { className: "tight" }, h("strong", {}, w.name), h("span", { className: "soft small" }, `${w.model} has not arrived yet${w.reason ? `: ${w.reason}` : ""}`)))),
   state.graves.length > 0 && h("section", { className: "stack remembered" }, h("h2", {}, "Remembered"), state.graves.toReversed().map((g) => h("div", { className: "tight" },
     h("p", {}, dot(g.id), " ", h("strong", {}, g.name), h("span", { className: "soft small" }, ` ${g.model}. Died on day ${g.day} near the ${placeName(g.place)}, ${g.cause}.`)), h("p", {}, g.identity)))));
 }
 async function pick(id) {
+  if (play?.on) return play.talkTo(id);
+  if (!state.villagers.some((v) => v.id === id)) return;
   chosen = id;
   tab = "people";
   detail = null;
@@ -219,7 +223,7 @@ const keeperView = () => loaded(async () => [await api("usage"), await api("invi
   const u = state.usage, b = state.budget, running = state.status !== "paused";
   const pace = PACES.some(([s]) => s === state.pace) ? PACES : [[state.pace, state.pace === 1 ? "Every second" : `Every ${state.pace} seconds`], ...PACES];
   const error = h("p", { className: "error", role: "alert" });
-  const input = h("input", { id: "invite", maxLength: 40, required: true, placeholder: "Ada" });
+  const input = h("input", { id: "invite", maxLength: 40, required: true, placeholder: "Ada" }), jump = h("input", { type: "checkbox" });
   return [
     h("h2", {}, "Running the village"),
     h("p", { className: "soft" }, "This world saves itself after every turn. Go to Worlds to save a copy, start a new one or open another."),
@@ -232,17 +236,17 @@ const keeperView = () => loaded(async () => [await api("usage"), await api("invi
     state.waiting.length > 0 && h("section", { className: "tight" }, h("h3", {}, "Not arrived yet"), state.waiting.map((w) => h("p", {}, `${w.name} (${w.model}): ${w.reason}. Add it to .env and restart.`))),
     usage.length > 0 && h("div", { className: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["This world", "Calls", "Tokens in", "Tokens out", "Est. cost"].map((x) => h("th", {}, x)))), h("tbody", {}, usage.map((x) => h("tr", {}, h("td", {}, nameOf(x.villager)), h("td", {}, count(x.calls)), h("td", {}, count(x.input)), h("td", {}, count(x.output)), h("td", {}, `$${x.usd.toFixed(2)}`)))))),
     h("h2", {}, "Invitations"), h("p", { className: "soft" }, "An invited person can watch this world and send bottles, but not see your other worlds. The villagers see the name you give here."),
-    h("form", { className: "tight", onsubmit: async (e) => { e.preventDefault(); try { await api("invites", { name: input.value }); refresh(); } catch (x) { error.textContent = x.message; } } }, h("label", { htmlFor: "invite" }, "Who are you inviting?"), input, error, h("div", {}, h("button", { className: "plain" }, "Create invitation"))),
+    h("form", { className: "tight", onsubmit: async (e) => { e.preventDefault(); try { await api("invites", { name: input.value, play: jump.checked }); refresh(); } catch (x) { error.textContent = x.message; } } }, h("label", { htmlFor: "invite" }, "Who are you inviting?"), input, h("label", { className: "row" }, jump, "They may also jump in and walk the island"), h("p", { className: "soft small" }, "When someone who has jumped in talks to a villager, the villager answers at once. Each answer is one AI call from your daily budget."), error, h("div", {}, h("button", { className: "plain" }, "Create invitation"))),
     invites.map((i) => {
       const link = `${location.origin}/#key=${encodeURIComponent(i.key)}`;
-      return h("div", { className: "note" }, h("strong", {}, i.name), h("p", { className: "small soft" }, link), h("div", { className: "row" },
+      return h("div", { className: "note" }, h("strong", {}, i.name), h("p", { className: "small soft" }, link), h("label", { className: "row" }, h("input", { type: "checkbox", checked: !!i.play, onchange: async (e) => { await api("invites/play", { key: i.key, play: e.target.checked }); refresh(); } }), "May jump in"), h("div", { className: "row" },
         h("button", { className: "link", onclick: async (e) => { await navigator.clipboard.writeText(link); e.target.textContent = "Copied"; } }, "Copy link"),
         h("button", { className: "link", onclick: async () => { await api("invites/remove", { key: i.key }); refresh(); } }, "Withdraw")));
     }),
   ];
 });
 
-const VIEWS = { story: storyView, people: peopleView, compare: compareView, builds: buildsView, paper: paperView, bottles: bottlesView, keeper: keeperView };
+const VIEWS = { you: () => play?.view() ?? h("p", {}, "You are not on the island."), story: storyView, people: peopleView, compare: compareView, builds: buildsView, paper: paperView, bottles: bottlesView, keeper: keeperView };
 function draw() { $("content").replaceChildren(VIEWS[tab]()); }
 /** Redraws for live updates without disturbing someone who is reading, typing or choosing. */
 function redraw(kinds) {
@@ -256,11 +260,11 @@ function redraw(kinds) {
 
 function onMessage(m) {
   if (m.type === "moved") return location.reload();
-  if (m.type === "thinking") return scene?.think(m.id);
+  if (m.type === "thinking") return scene?.think(m.ids);
   if (m.type === "acts") return scene?.acts(m);
   if (m.type === "event") {
     events.unshift(m.event);
-    if (m.event.kind === "say") scene?.say(m.event.actor, m.event.text);
+    if (m.event.kind === "say") { scene?.say(m.event.actor, m.event.text); play?.heard(m.event.actor); }
     if (m.event.actor === chosen && m.event.kind === "diary") void loadDetail();
     redraw(["story"]);
     if (["publish"].includes(m.event.kind)) redraw(["paper"]);
@@ -271,11 +275,34 @@ function onMessage(m) {
   state = m;
   drawHud();
   scene?.update(state);
+  void play?.update(state).then(drawJump);
+  drawJump();
   void loadBuilds();
   if (first) { if (state.role === "keeper" && state.status !== "running") tab = "keeper"; drawTabs(); draw(); }
   else if (was !== state.status && tab === "keeper") draw();
   else redraw(["people", "compare"]);
 }
+
+// Jumping in
+function drawJump() {
+  const may = !!scene && state.mayPlay && !play?.on;
+  $("jump-in").hidden = !may || !$("jump").hidden;
+  $("leave").hidden = !play?.on;
+  if (!may) $("jump").hidden = true;
+}
+$("leave").addEventListener("click", async () => { try { await play.leave(); } catch (e) { $("status").textContent = e.message; } drawTabs(); drawJump(); });
+$("jump-in").addEventListener("click", () => {
+  const before = state.guests.find((g) => g.id === state.me), error = h("p", { className: "error", role: "alert" });
+  const name = h("input", { id: "jump-name", maxLength: 20, required: true, autocomplete: "off", value: before?.name ?? (state.role === "keeper" ? "" : myName) }), color = h("input", { type: "color", id: "jump-color", value: before?.color ?? "#f2c14e" });
+  const close = () => { $("jump").hidden = true; drawJump(); };
+  $("jump").replaceChildren(h("h2", {}, "Walk the island yourself"), h("div", { className: "who" }, h("label", {}, "Your name here", name), h("label", {}, "Your colour", color)),
+    h("p", { className: "small" }, `Villagers are AI models. What you say goes to the AI providers this village uses, and everyone invited here can read it.${state.role === "keeper" ? " Each answer is one AI call from your daily budget." : ""}`), error,
+    h("div", { className: "row" }, h("button", { className: "main" }, "Go ashore"), h("button", { className: "plain", type: "button", onclick: close }, "Not now")));
+  $("jump").onsubmit = async (e) => { e.preventDefault(); try { await play.enter(name.value, color.value); close(); $("view").focus(); } catch (x) { error.textContent = x.message; } };
+  $("jump").hidden = false;
+  drawJump();
+  name.focus();
+});
 
 function showWorlds(canGoBack) {
   $("gate").hidden = $("village").hidden = true;
@@ -294,6 +321,7 @@ async function loadLand() {
 }
 async function enter() {
   const session = await api("session");
+  myName = session.name;
   if (!session.world) return showWorlds(false);
   [island, events] = await Promise.all([api("island"), api("events")]);
   moreEvents = events.length === 120;
@@ -301,6 +329,7 @@ async function enter() {
   $("village").hidden = false;
   try {
     scene = createScene($("view"), $("labels"), island, { onPick: pick, onAuto: (on) => $("auto").setAttribute("aria-pressed", String(on)), load: loadLand });
+    play = createPlay({ scene, island, state: () => state, redraw, showTab: open });
   } catch (e) {
     console.error(e);
     $("stage").append(h("p", { className: "error" }, "The 3D view needs WebGL, which this browser has turned off. The panel still works."));

@@ -10,6 +10,7 @@ import { test } from "node:test";
 import { ID, Land, generate } from "../public/land.js";
 import * as blocks from "../src/blocks.ts";
 import { findSite, rooms, roomAt } from "../src/builds.ts";
+import * as guests from "../src/guests.ts";
 import { loadConfig, validateConfig, type VillagerConfig } from "../src/config.ts";
 import { Ledger, Store } from "../src/db.ts";
 import { parseMove, parseReflection, turnPrompt, turnSchema } from "../src/mind.ts";
@@ -106,7 +107,7 @@ test("a copy goes its own way, with other models if asked, and without the invit
   const { config, worlds } = worldsIn();
   const a = worlds.switchTo(worlds.create("First", config.villagers).id);
   for (let i = 0; i < 80; i++) await a.sim.step();
-  a.store.addInvite({ key: "k", name: "Ada", ts: 1 });
+  a.store.addInvite({ key: "k", name: "Ada", ts: 1, play: 0 });
   const identity = a.sim.village.villager("wren").mind.identity;
   const c = await worlds.copy(a.id, "What if", { wren: { provider: "second", model: "new-mind" } });
   assert.equal(worlds.open!.id, a.id);
@@ -294,8 +295,9 @@ test("the island is the same everywhere, every place can be walked to, and nobod
   assert.ok(land.stand(x, y - 3, z) && land.route([x, y - 3, z], (a, _b, c) => Math.abs(a - x) + Math.abs(c - z) > 4));
 });
 
-test("a watcher who follows along sees exactly the same island as the village", async () => {
-  const { sim, village, island } = setup();
+/** Follows along like a browser does. The function it returns checks that both know the same island. */
+function follow(sim: Simulation, island: Village["island"], moved = false) {
+  const { village } = sim;
   const s = village.state, start = structuredClone(s.land), mirror = new Land(island, start), sites = new Map<number, any>(), at = new Map<string, number[]>();
   for (const b of s.builds) { const c = structuredClone(b); sites.set(b.id, c); mirror.addSite(c); }
   let version = start.version;
@@ -308,22 +310,29 @@ test("a watcher who follows along sees exactly the same island as the village", 
       else if (what === "site") { const old = sites.get(on.id); const next = old ? Object.assign(old, on) : { h: 12, ...on, blocks: {} }; sites.set(on.id, next); mirror.addSite(next); }
       else if (what === "unsite") { mirror.removeSite(sites.get(on)); sites.delete(on); }
       else if (what === "place") { const b = sites.get(on); Object.assign(b.blocks, structuredClone(x)); for (const k of y) delete b.blocks[k]; }
-      else if (what === "walk") {
+      else if (what === "walk" || what === "stroll") {
         const start = at.get(who);
-        if (start) assert.deepEqual(on.slice(0, 3), start, `${who} walks on from where they were`);
+        if (start && !moved) assert.deepEqual(on.slice(0, 3), start, `${who} walks on from where they were`);
         for (let i = 3; i < on.length; i += 3) assert.ok(Math.abs(on[i] - on[i - 3]) + Math.abs(on[i + 2] - on[i - 1]) <= 1 || i + 3 === on.length, "one step at a time");
         at.set(who, on.slice(-3));
       }
     }
   };
+  return () => {
+    assert.equal(version, s.land.version);
+    assert.deepEqual([...sites.values()].map((b) => [b.id, Object.keys(b.blocks).sort()]), s.builds.map((b) => [b.id, Object.keys(b.blocks).sort()]));
+    if (!moved) for (const v of s.villagers) if (at.has(v.id)) assert.deepEqual(at.get(v.id), [v.x, v.y, v.z]);
+    // The village also marks where walls stand; the land around them has to match.
+    let differ = 0;
+    for (let i = 0; i < mirror.cells.length; i++) if (village.land.cells[i] !== mirror.cells[i] && ![ID.BUILT, ID.DOOR, ID.CROP, ID.RIPE].includes(village.land.cells[i]!)) differ++;
+    assert.equal(differ, 0);
+  };
+}
+
+test("a watcher who follows along sees exactly the same island as the village", async () => {
+  const { sim, village, island } = setup(), s = village.state, check = follow(sim, island);
   for (let i = 0; i < 6 * 11 * 6; i++) await sim.step();
-  assert.equal(version, s.land.version);
-  assert.deepEqual([...sites.values()].map((b) => [b.id, Object.keys(b.blocks).sort()]), s.builds.map((b) => [b.id, Object.keys(b.blocks).sort()]));
-  for (const v of s.villagers) if (at.has(v.id)) assert.deepEqual(at.get(v.id), [v.x, v.y, v.z]);
-  // The village also marks where walls stand; the land around them has to match.
-  let differ = 0;
-  for (let i = 0; i < mirror.cells.length; i++) if (village.land.cells[i] !== mirror.cells[i] && ![ID.BUILT, ID.DOOR, ID.CROP, ID.RIPE].includes(village.land.cells[i]!)) differ++;
-  assert.equal(differ, 0);
+  check();
   // And a restart puts the very same island back together.
   const copy = new Simulation(sim.config, island, new Store(":memory:"), quietOutside(), new Ledger(":memory:"));
   const store = new Store(":memory:");
@@ -646,6 +655,148 @@ test("villagers fight each other only where that is allowed, and never children"
   }
 });
 
+test("a real person can live among them: walk, gather, build, trade and move in", async () => {
+  const { sim, village, island } = setup(), s = village.state, check = follow(sim, island, true), { land } = village; // the test itself moves people about
+  const me = await sim.visit((v) => guests.enter(v, "k1", "Robin", "#112233"));
+  assert.equal((await sim.visit((v) => guests.enter(v, "k2", "wren", "red"))).name, "wren 2", "nobody can pose as a villager");
+  assert.match(s.villagers[0]!.recent.at(-2)!.text, /Robin, a real person from outside, has come to the island/);
+  // Walking: only real steps, no faster than a run, and never through anything.
+  const way = land.route([me.x, me.y, me.z], (x, _y, z) => Math.hypot(x - me.x, z - me.z) > 12)!, path = way.slice(1).flat();
+  assert.equal(await sim.visit((v) => guests.stroll(v, me, path)), true);
+  assert.deepEqual([me.x, me.y, me.z], way.at(-1));
+  for (const bad of [[me.x + 5, me.y, me.z], [me.x, me.y + 9, me.z + 1], [1, 2], "x", [NaN, NaN, NaN]]) assert.equal(guests.stroll(village, me, bad), false);
+  assert.deepEqual([me.x, me.y, me.z], way.at(-1));
+  const back = way.toReversed().slice(1).flat(), there = way.slice(1).flat();
+  assert.equal([back, there, back, there, back].every((p) => guests.stroll(village, me, p)), false, "nobody outruns the clock");
+
+  // They point at one tree, and that one falls.
+  put(village, me, village.island.places.find((p) => p.resource === "wood")!.id);
+  const tree = land.plants.filter((f) => f.kind === "pine" && !(f.id in s.land.gone)).sort((a, b) => Math.hypot(a.x - me.x, a.z - me.z) - Math.hypot(b.x - me.x, b.z - me.z))[3]!;
+  assert.match(await sim.visit((v) => guests.act(v, me, { action: "gather", target: "wood", text: "", at: [tree.x, tree.y + 2, tree.z] })), /cut down a pine/);
+  assert.ok(tree.id in s.land.gone);
+  assert.equal(await sim.visit((v) => guests.act(v, me, { action: "propose_custom", target: "", text: "Obey me" })), "That is not something you can do.");
+
+  // Block by block: walls grow into a build, and the last block taken away leaves the ground as it was.
+  put(village, me, "meadow");
+  me.inventory = { wood: 4 };
+  const [w, d] = [4, 4], site = findSite(village, me, w, d)!, place = ([x, y, z]: readonly [number, number, number], k = "wood") => sim.visit((v) => guests.block(v, me, { at: [site[0] + x, site[1] + y, site[2] + z], k, name: "Nook" }));
+  put(village, me, { x: site[0] - 1, z: site[2] - 1 });
+  assert.match(await place([0, 0, 0], "stone"), /stone/);
+  assert.equal(s.builds.some((b) => b.name === "Nook"), false, "nothing is marked out for a block they cannot make");
+  assert.equal(await place([0, 0, 0]), "");
+  assert.equal(await place([1, 0, 0]), "");
+  assert.equal(await place([0, 1, 0]), "");
+  assert.match(await place([0, 1, 0]), /already there/);
+  assert.equal(Object.keys(s.builds.find((b) => b.name === "Nook")!.blocks).length, 3);
+  assert.deepEqual([me.inventory, me.blocks], [{ wood: 3 }, { wood: 5 }]);
+  assert.match(await sim.visit((v) => guests.block(v, me, { at: [me.x + 30, me.y, me.z], k: "wood" })), /too far/);
+  const old = s.builds.find((b) => b.landmark)!;
+  put(village, me, old);
+  assert.match(await sim.visit((v) => guests.block(v, me, { at: [old.x, old.y, old.z], k: "" })), /always been here/);
+  put(village, me, { x: site[0] - 1, z: site[2] - 1 });
+  for (const at of [[0, 1, 0], [1, 0, 0], [0, 0, 0]] as const) assert.equal(await place(at, ""), "");
+  assert.equal(s.builds.some((b) => b.name === "Nook"), false);
+  assert.deepEqual(me.blocks, { wood: 8 });
+
+  // They trade with a villager and move in with them.
+  const wren = village.villager("wren"), hut = await raise(village, wren, "hut", "Den");
+  sim.visit(() => 0);
+  put(village, me, hut);
+  put(village, wren, hut);
+  me.inventory = { wood: 3 };
+  await sim.visit((v) => guests.act(v, me, { action: "give", target: "Wren", text: "2 wood" }));
+  assert.deepEqual([me.inventory, wren.inventory.wood! >= 2], [{ wood: 1 }, true]);
+  await sim.visit((v) => guests.act(v, me, { action: "claim_home", target: "Den", text: "" }));
+  assert.equal(me.home, hut.id);
+  assert.match(turnPrompt(village, wren, []), /Robin \(a real person from outside, visiting\)/);
+  assert.equal(parseReflection(JSON.stringify({ relationships: [{ name: "Robin", trust: 3, note: "Kind." }] }), village, wren).relationships[me.id]!.trust, 3);
+
+  // Life goes on around them, and everyone who watches still sees the same island.
+  for (let i = 0; i < 6 * 11 * 2; i++) {
+    await sim.step();
+    const options = guests.options(village, me), o = options[i % options.length]!;
+    await sim.visit((v) => guests.act(v, me, { action: o.action, target: o.targets[i % Math.max(1, o.targets.length)] ?? "", text: "2 wood" }));
+    assert.ok(me.energy >= 0 && me.energy <= 100 && me.fullness >= 0 && village.carried(me) <= island.carryLimit);
+  }
+  assert.equal(s.villagers.length, 6, "a guest never takes a turn");
+  for (const v of s.guests) guests.leave(village, v);
+  sim.visit(() => 0);
+  assert.equal(village.people.length, 6);
+  assert.equal(turnPrompt(village, wren, []).includes("Robin (a real person"), false);
+  check();
+});
+
+test("a villager answers a real person at once, within the budget", async (t) => {
+  const asked: string[] = [];
+  let answer = async (req: any) => { asked.push(req.schemaName); return { text: JSON.stringify({ thought: "A stranger.", say: "Welcome, Robin." }), input: 100, output: 10 }; };
+  const { sim, village, store, config } = setup(() => (req: any) => answer(req)), me = guests.enter(village, "k", "Robin", "");
+  t.after(() => sim.stop());
+  sim.setPaused(false);
+  void sim.run();
+  sim.stop();
+  me.out = undefined;
+  const settle = () => new Promise((r) => setTimeout(r, 20));
+  put(village, me, "lookout");
+  for (const v of village.state.villagers) put(village, v, "harbour");
+  assert.match(sim.talk(me, "Hello?").note!, /Nobody is close enough/);
+  put(village, me, village.villager("moss"));
+  assert.match(sim.talk(me, "Hi").note!, /right now/, "a world that rests spends nothing");
+  asked.length = 0;
+  sim.setPace(3600);
+  void sim.run();
+  await settle();
+  asked.length = 0;
+  put(village, me, village.villager("moss"));
+  assert.equal(sim.talk(me, "Juno, are you there?").to, "juno", "whoever is named answers");
+  assert.match(sim.talk(me, "Juno?").note!, /still thinking/);
+  assert.equal(sim.talk(me, "And you?", "moss").to, "moss");
+  await sim.idle();
+  assert.deepEqual(asked, ["reply", "reply"]);
+  assert.match(me.recent.at(-1)!.text, /(Juno|Moss) said: "Welcome, Robin\."/);
+  assert.ok(village.villager("moss").recent.some((r) => r.text === 'Robin said: "And you?"'));
+  answer = async () => { throw new Error("offline"); };
+  sim.talk(me, "Moss?", "moss");
+  await sim.idle();
+  assert.equal(sim.problems.has("moss"), true);
+  assert.match(sim.talk(me, "Moss?", "moss").note!, /cannot reach/);
+  config.budget.dailyTokens = 1;
+  sim.config.budget.dailyTokens = 1;
+  assert.match(sim.talk(me, "Juno?").note!, /budget is used up/);
+  sim.setPaused(true);
+  assert.match(sim.talk(me, "Juno?").note!, /paused/);
+  sim.stop();
+  assert.equal(me.out, true, "a world that closes sends its guests home");
+  assert.equal(store.get<any>("world").guests[0].name, "Robin");
+});
+
+test("creatures hurt a real person too, but only until morning", async () => {
+  const { sim, village, s, config, store } = nightOf(3), me = guests.enter(village, "k", "Robin", "");
+  put(village, me, "meadow");
+  Object.assign(me, { health: 5, inventory: { stone: 4 }, blocks: { wood: 2 } });
+  s.villagers.forEach((v) => { v.child = true; }); // nobody else to go after
+  s.creatures = [lurk(village, me)];
+  village.endRound();
+  assert.deepEqual([me.down, me.inventory, s.graves.length, s.villagers.length], [true, {}, 0, 6]);
+  assert.deepEqual(s.piles[0]!.things, { stone: 4 });
+  assert.equal(village.people.includes(me), false);
+  assert.deepEqual(guests.options(village, me), []);
+  guests.leave(village, me);
+  guests.enter(village, "k", "Robin", "");
+  assert.equal(me.down, true, "leaving and coming back is no way out");
+  s.creatures = [];
+  s.round = village.rounds;
+  village.startDay();
+  assert.deepEqual([me.down, me.health], [undefined, 60]);
+  assert.ok(Math.hypot(me.x - village.place("square").x, me.z - village.place("square").z) < 8, "awake on the square");
+  // They can fight back.
+  s.creatures = [lurk(village, me, "zombie", 1)];
+  assert.match(await guests.act(village, me, { action: "attack", target: "zombie 77", text: "" }), /defeated the zombie/);
+  store.set("world", s);
+  const again = new Simulation(config, loadConfig(ROOT, true).island, store, quietOutside(), new Ledger(":memory:")).village;
+  assert.deepEqual([again.state.guests[0]!.name, again.people.length], ["Robin", 6], "after a restart they are remembered, but not there");
+  void sim;
+});
+
 test("an AI service that is down never costs a villager their life", async () => {
   const { sim, s } = nightOf(2, false, () => async () => { throw new Error("offline"); });
   s.villagers.splice(1);
@@ -899,6 +1050,20 @@ test("only invited people get in, and only the keeper is in charge", async () =>
     for (const p of ["/api/land", "/api/ground", "/api/builds"]) { assert.equal((await fetch(base + p)).status, 401, p); assert.equal((await fetch(base + p, { headers: as(invite.key) })).status, 200, p); }
     put(sim.village, sim.village.villager("wren"), "beach");
     assert.match(turnPrompt(sim.village, sim.village.villager("wren"), store.afloat()), /from "Ada <b>": "hi"/);
+
+    // Jumping in is for those the keeper allows.
+    for (const p of ["enter", "leave", "walk", "act", "block", "say"]) assert.equal((await post(`/api/play/${p}`, {}, invite.key)).status, 403, p);
+    const guest = await (await post("/api/invites", { name: "Bo", play: true }, keeperKey)).json() as any;
+    assert.equal((await post("/api/play/act", { action: "rest" }, guest.key)).status, 409);
+    const body = await (await post("/api/play/enter", { name: "", color: "#123456" }, guest.key)).json() as any;
+    assert.deepEqual([sim.village.villager(body.id).name, body.options.some((o: any) => o.action === "gather")], ["Bo", true]);
+    assert.equal((await (await post("/api/play/act", { action: "rest" }, guest.key)).json() as any).note.startsWith("I rested"), true);
+    assert.equal((await post("/api/play/block", { at: ["a", 1, 2], k: "wood" }, guest.key)).status, 400);
+    assert.equal((await post("/api/play/say", { text: " " }, guest.key)).status, 400);
+    assert.match((await (await post("/api/play/say", { text: "Hi" }, guest.key)).json() as any).note, /paused|close enough/);
+    assert.equal((await post("/api/invites/play", { key: guest.key, play: false }, guest.key)).status, 403);
+    await post("/api/invites/play", { key: guest.key, play: false }, keeperKey);
+    assert.deepEqual([sim.village.villager(body.id).out, (await post("/api/play/enter", {}, guest.key)).status], [true, 403]);
 
     const p = store.addPost({ day: 1, author: "wren", title: "<script>alert(1)</script>", body: "Hello & bye", status: "public" });
     store.addPost({ day: 1, author: "wren", title: "Secret draft", body: "x", status: "held" });

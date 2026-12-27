@@ -29,6 +29,7 @@ export function scripted(village: Village, id: string, random: () => number = Ma
         diary: `Day ${state.day}. ${v.recent.at(-1)?.text ?? "A quiet day."}`,
       });
     }
+    if (req.schemaName === "reply") return result({ thought: "Someone from outside is talking to me.", say: pick(["Good to have you here. We could use another pair of hands.", "I was just thinking about that myself.", "Ask me again when the tide turns.", "Come and see what we are building."]) });
     const options = village.options(v), can = (action: string) => options.find((x) => x.action === action);
     const placesFor = (res: string) => island.places.filter((p) => p.resource === res).sort((a, b) => Math.hypot(a.x - v.x, a.z - v.z) - Math.hypot(b.x - v.x, b.z - v.z)).slice(0, 2).map((p) => p.name);
     /** Gathers something here, or walks to where it can be found. */

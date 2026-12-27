@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { OrbitControls } from "/lib/OrbitControls.js";
 import { createBuilds } from "/blocks.js";
 import { colorOf, createGround } from "/ground.js";
-import { ID, Land, PLANTS, mix, plantCells, smooth } from "/land.js";
+import { ID, idOfPart, Land, PLANTS, mix, plantCells, smooth } from "/land.js";
 import { createActor } from "/people.js";
 import { createPlayback } from "/playback.js";
 
@@ -74,6 +74,12 @@ export function createScene(canvas, labels, island, { onPick, onAuto, load }) {
       builds.clear();
       land = new Land(island, now.changes, { S: now.S, H: now.H, sea: now.sea, plants: now.plants, cells });
       for (const b of now.builds) { land.addSite(b); builds.add(b); }
+      // Builds are drawn apart from the land, but whoever walks has to go around their walls.
+      const bare = land.get.bind(land);
+      land.get = (x, y, z) => {
+        const id = bare(x, y, z), site = id === ID.AIR ? land.siteAt.get(x + land.S * z) : null, b = site ? builds.get(site.id) : null, block = b ? b.blocks[`${x - b.x},${y - b.y},${z - b.z}`] : null;
+        return block ? idOfPart(island.blocks.kinds[block.k]?.part) : id;
+      };
       ground.show(land);
       for (const [i, p] of island.places.entries()) placeAnchors[i].at.y = Math.max(sea, land.surface(p.x, p.z)) + 9;
       version = now.changes.version;
@@ -92,18 +98,20 @@ export function createScene(canvas, labels, island, { onPick, onAuto, load }) {
     if (m.to < version || (m.from < version && m.to === version)) return; // already part of what was loaded
     if (m.from !== version) { void reload(); return; }
     version = m.to;
-    playback.add(m.acts);
-    const hurt = m.acts.find((a) => a[0] === "hit" && actors.get(a[2])?.person)?.[2], who = hurt ?? m.acts.findLast((a) => actors.get(a[1])?.person)?.[1];
+    const acts = m.acts.filter((a) => !(a[0] === "stroll" && a[1] === own)); // their own steps have been taken already
+    playback.add(acts);
+    const hurt = acts.find((a) => a[0] === "hit" && actors.get(a[2])?.person)?.[2], who = hurt ?? acts.findLast((a) => a[0] !== "stroll" && actors.get(a[1])?.person)?.[1];
     if (auto && who && (hurt || performance.now() > stayUntil)) { following = who; stayUntil = performance.now() + DWELL; }
     if (document.hidden) playback.flush();
   }
 
   // Everyone who moves
+  let own = null; // whoever has jumped in here
   const actors = new Map();
   let auto = true, stayUntil = 0;
   function person(v) {
     const el = document.createElement("button");
-    el.className = "label villager";
+    el.className = `label villager${v.human ? " guest" : ""}`;
     el.style.setProperty("--c", v.color);
     const name = document.createElement("span"), bubble = document.createElement("p");
     name.textContent = v.name;
@@ -111,7 +119,7 @@ export function createScene(canvas, labels, island, { onPick, onAuto, load }) {
     el.append(bubble, name);
     el.addEventListener("click", () => onPick(v.id));
     labels.append(el);
-    return { ...createActor("person", v.color, v.id), person: true, el, width: name.offsetWidth, bubble, until: 0 };
+    return { ...createActor("person", v.color, v.id), person: true, name: v.name, el, width: name.offsetWidth, bubble, until: 0 };
   }
   function creature(c) { const kind = island.danger.creatures[c.kind]; return createActor(kind?.shape ?? "wolf", kind?.color ?? "#777"); }
   function arrive(id, make, at) {
@@ -204,10 +212,11 @@ export function createScene(canvas, labels, island, { onPick, onAuto, load }) {
     else if (what === "reap") builds.picked(on, { [x]: y });
     else if (what === "crops") builds.picked(on, x);
   }
+  const strides = (what) => what === "walk" || what === "stroll";
   const TOOL = { gone: "axe", dig: "pick", fish: "rod", place: "axe" };
   const blocksShown = new WeakMap();
   const playback = createPlayback({
-    seconds: (a) => ({ walk: () => (a[2].length / 3 - 1) / WALK, gone: () => 2.4, pick: () => 0.9, dig: () => 1, fish: () => 4.5, reap: () => 0.8, place: () => Math.min(9, 0.8 + Object.keys(a[3]).length * 0.12 + a[4].length * 0.05), do: () => 1.8, hit: () => 0.8, fall: () => 1.3, sleep: () => 0.2 })[a[1] === null ? "" : a[0]]?.() ?? 0,
+    seconds: (a) => ({ walk: () => (a[2].length / 3 - 1) / WALK, stroll: () => (a[2].length / 3 - 1) / 5.4, gone: () => 2.4, pick: () => 0.9, dig: () => 1, fish: () => 4.5, reap: () => 0.8, place: () => (a[1] === own ? 0.25 : 0) || Math.min(9, 0.8 + Object.keys(a[3]).length * 0.12 + a[4].length * 0.05), do: () => 1.8, hit: () => 0.8, fall: () => 1.3, sleep: () => 0.2 })[a[1] === null ? "" : a[0]]?.() ?? 0,
     knows: (who) => actors.has(who),
     start(a) {
       const [what, who, on] = a, p = actors.get(who);
@@ -225,7 +234,7 @@ export function createScene(canvas, labels, island, { onPick, onAuto, load }) {
       if (!p) return;
       const beat = (every) => Math.floor((t * every)) !== Math.floor((p.beat ?? 0) * every) && ((p.beat = t), true);
       if (t < (p.beat ?? 0)) p.beat = 0;
-      if (what === "walk") {
+      if (strides(what)) {
         const n = on.length / 3 - 1, at = Math.min(n - 1e-6, t * n), i = Math.floor(at), k = at - i, A = on.slice(i * 3, i * 3 + 3), B = on.slice(i * 3 + 3, i * 3 + 6);
         const rise = B[1] - A[1], up = rise > 0 ? smooth(0.1, 0.6, k) : smooth(0.4, 0.9, k);
         p.g.position.set(mix(A[0], B[0], k) + 0.5, A[1] + rise * up, mix(A[2], B[2], k) + 0.5);
@@ -254,7 +263,7 @@ export function createScene(canvas, labels, island, { onPick, onAuto, load }) {
       settle(a);
       if (!p) return;
       p.beat = 0;
-      if (what === "walk") { p.at = on.slice(-3); p.g.position.copy(middle(p.at)); }
+      if (strides(what)) { p.at = on.slice(-3); if (what === "stroll") p.goal = p.at; p.g.position.copy(middle(p.at)); }
       if (what === "sleep") p.bed = on;
       setPose(p, what === "do" && on === "rest" ? "sit" : null);
       if (what === "fall" || what === "leave") leave(p);
@@ -319,10 +328,11 @@ export function createScene(canvas, labels, island, { onPick, onAuto, load }) {
     for (const v of next.villagers) {
       const p = place(v.id, v, () => person(v));
       p.goalBed = v.bed ?? null;
-      p.el.classList.toggle("thinking", next.thinking === v.id);
+      p.el.classList.toggle("thinking", next.thinking.includes(v.id));
       p.el.classList.toggle("hurt", v.health < 40);
       dress(p, v);
     }
+    for (const v of next.guests) if (!v.out && !v.down) { const p = place(v.id, v, () => person(v)); p.goalBed = v.bed ?? null; p.el.classList.toggle("hurt", next.danger && v.health < 40); dress(p, v); }
     for (const c of next.creatures) place(`c${c.id}`, c, () => creature(c));
     for (const [id, p] of actors) if (!seen.has(id)) p.away = true;
     setBottles(next.bottlesAfloat);
@@ -373,11 +383,14 @@ export function createScene(canvas, labels, island, { onPick, onAuto, load }) {
     lamps.forEach((l, i) => { l.intensity = chosen[i] ? 26 * dark : 0; if (chosen[i]) l.position.set(...chosen[i]); });
   }
 
+  const $play = document.getElementById("play");
   function resize() {
     const { clientWidth: w, clientHeight: h } = canvas.parentElement;
     if (!w || !h) return; // hidden behind the worlds screen
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
+    // The controls cover the lower part of the picture, so whoever is played stands above them.
+    if (own) camera.setViewOffset(w, h, 0, Math.min(h * 0.2, ($play?.offsetHeight ?? 0) * 0.5), w, h); else camera.clearViewOffset();
     camera.updateProjectionMatrix();
   }
   new ResizeObserver(resize).observe(canvas.parentElement);
@@ -389,6 +402,58 @@ export function createScene(canvas, labels, island, { onPick, onAuto, load }) {
   controls.target.set(square.x, sea + 6, square.z);
   camera.position.set(square.x + 10, sea + 34, square.z + 34);
   const setAuto = (on) => { if (auto !== on) { auto = on; onAuto(on); } if (on) { going = null; stayUntil = 0; } };
+  // Whoever has jumped in moves their own figure; the rest of the scene only follows along
+  let moves = null, pointer = null, hovering = null;
+  const frameOf = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(1.02, 1.02, 1.02)), new THREE.LineBasicMaterial({ color: "#fff" }));
+  frameOf.visible = false;
+  scene.add(frameOf);
+  const mine = {
+    /** Hands the figure over to someone, or back to nobody with null. */
+    start(id) { own = id; setAuto(!id); following = id; frameOf.visible = false; controls.enablePan = !id; resize(); if (!id) canvas.style.cursor = ""; },
+    each(f) { moves = f; },
+    busy: () => playback.busy(own),
+    heading: () => controls.getAzimuthalAngle() * -1,
+    set() { following = own; going = null; const p = actors.get(own); if (p) { p.bed = p.goalBed = null; p.hold(null); } },
+    stand(at) { const p = actors.get(own); if (p) { p.at = p.goal = at; p.g.position.copy(middle(at)); } },
+    walk(at, step) {
+      const p = actors.get(own);
+      if (!p) return;
+      if (!step) { if (p.posing === "walk") setPose(p, null); p.at = at; if (!p.bed) p.g.position.lerp(middle(at), 0.5); return; }
+      const [A, B, k] = [step.from, step.to, step.t], rise = B[1] - A[1], to = v3.set(mix(A[0], B[0], k) + 0.5, A[1] + rise * (rise > 0 ? smooth(0.1, 0.6, k) : smooth(0.4, 0.9, k)), mix(A[2], B[2], k) + 0.5);
+      if (land.get(...(k < 0.5 ? A : B)) === ID.WATER) to.y += 0.1;
+      p.at = at;
+      p.g.position.set(mix(p.g.position.x, to.x, 0.35), to.y, mix(p.g.position.z, to.z, 0.35)); // rounds off the corners
+      p.turn = Math.atan2(to.x + (B[0] - A[0]) * 0.6 - p.g.position.x, to.z + (B[2] - A[2]) * 0.6 - p.g.position.z);
+      setPose(p, "walk");
+    },
+    face(id) { const p = actors.get(own), o = actors.get(id); if (p && o) face(p, o.g.position.x, o.g.position.z); },
+    mark(cell, fine) { frameOf.visible = !!cell; if (cell) { frameOf.position.set(cell[0] + 0.5, cell[1] + 0.5, cell[2] + 0.5); frameOf.material.color.set(fine ? "#ffffff" : "#ff8d7a"); } },
+    point(p) { pointer = p; },
+  };
+  /** What lies under a point of the picture: someone, or the first block in the way with the side that was hit. */
+  function under(x, y) {
+    const box = canvas.getBoundingClientRect();
+    ray.setFromCamera(new THREE.Vector2(((x - box.left) / box.width) * 2 - 1, 1 - ((y - box.top) / box.height) * 2), camera);
+    const seen = new Map([...actors.values()].filter((p) => p.id !== own).map((p) => [p.g, p])), first = ray.intersectObjects([...seen.keys()], true)[0], o = ray.ray.origin, d = ray.ray.direction, most = first ? first.distance : 260;
+    const c = [Math.floor(o.x), Math.floor(o.y), Math.floor(o.z)], from = o.toArray(), dir = d.toArray(), way = dir.map(Math.sign), each = dir.map((n) => Math.abs(1 / n)), t = c.map((n, i) => (dir[i] > 0 ? n + 1 - from[i] : from[i] - n) * each[i]);
+    let far = 0, face = [0, 1, 0];
+    while (far < most) {
+      const site = land.siteAt.get(c[0] + land.S * c[2]), build = site && builds.get(site.id), inBuild = build && c.map((n, i) => n - [build.x, build.y, build.z][i]).join(","), id = land.get(...c), part = build?.blocks[inBuild];
+      if ((id !== ID.AIR || part) && !(part && builds.hides(build.id, inBuild)) && !ground.hides(...c, id, o)) return { cell: c, face, id, build: part ? build : null, inBuild };
+      const i = t[0] < t[1] ? (t[0] < t[2] ? 0 : 2) : t[1] < t[2] ? 1 : 2;
+      far = t[i];
+      t[i] += each[i];
+      c[i] += way[i];
+      face = [0, 0, 0];
+      face[i] = -way[i];
+    }
+    if (!first) return null;
+    let g = first.object;
+    while (!seen.has(g)) g = g.parent;
+    const p = seen.get(g);
+    return p.person ? { person: true, id: p.id, name: p.name, at: p.at } : { creature: state.creatures.find((q) => `c${q.id}` === p.id)?.kind, id: p.id, at: p.at };
+  }
+  canvas.addEventListener("pointerleave", () => { hovering = null; pointer?.hover(null); });
   controls.addEventListener("start", () => { going = null; held = true; });
   controls.addEventListener("end", () => { held = false; });
   let held = false;
@@ -396,7 +461,7 @@ export function createScene(canvas, labels, island, { onPick, onAuto, load }) {
     const b = builds.get(id);
     if (!b) return;
     setAuto(false);
-    following = null;
+    following = null; // someone who has jumped in gets their view back with their next step
     const target = new THREE.Vector3(b.x + b.w / 2, b.y + 1.5, b.z + b.d / 2), far = 9 + Math.max(b.w, b.d) * 1.5;
     going = { target, at: target.clone().add(new THREE.Vector3(far * 0.35, far * 0.75, far * 0.85)) };
   }
@@ -435,9 +500,10 @@ export function createScene(canvas, labels, island, { onPick, onAuto, load }) {
   const ray = new THREE.Raycaster();
   let down = null;
   canvas.addEventListener("pointerdown", (e) => { down = [e.clientX, e.clientY]; });
-  canvas.addEventListener("pointermove", (e) => { if (e.buttons && down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 5) { setAuto(false); if (e.buttons === 2 || e.shiftKey) following = null; } });
+  canvas.addEventListener("pointermove", (e) => { hovering = pointer?.active() && !e.buttons && e.pointerType === "mouse" ? [e.clientX, e.clientY] : null; if (own) return; if (e.buttons && down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 5) { setAuto(false); if (e.buttons === 2 || e.shiftKey) following = null; } });
   canvas.addEventListener("pointerup", (e) => {
     if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 5) return;
+    if (own) { if (e.button === 0 && land) pointer?.click(under(e.clientX, e.clientY)); return; }
     const b = canvas.getBoundingClientRect();
     ray.setFromCamera(new THREE.Vector2(((e.clientX - b.left) / b.width) * 2 - 1, 1 - ((e.clientY - b.top) / b.height) * 2), camera);
     const hit = ray.intersectObjects([...actors.values()].filter((p) => p.person).map((p) => p.g), true)[0];
@@ -484,7 +550,7 @@ export function createScene(canvas, labels, island, { onPick, onAuto, load }) {
     if (land) {
       if (wrongSince && now - wrongSince > 4000) { wrongSince = 0; void reload(); }
       const turn = Math.max(2, (state?.pace ?? 60)) * Math.max(1, state?.villagers.length ?? 1) * 0.85;
-      playback.tick(Math.min(1, passed / 1000), (who) => (String(who).startsWith("c") && !actors.get(who)?.person ? Math.min(turn, 14) : turn));
+      playback.tick(Math.min(1, passed / 1000), (who) => who === own ? 5 : (String(who).startsWith("c") && !actors.get(who)?.person ? Math.min(turn, 14) : turn));
       if (stumpsChanged) drawStumps();
       ground.refresh(controls.target);
       lightLamps(now);
@@ -502,7 +568,7 @@ export function createScene(canvas, labels, island, { onPick, onAuto, load }) {
       const busy = playback.busy(p.id);
       if (!busy) {
         if (p.away) { leave(p); continue; }
-        if (p.goal && (!p.settled || p.at.join() !== p.goal.join())) { p.at = p.goal; p.settled = true; p.g.position.copy(middle(p.at)); }
+        if (p.goal && !(p.id === own && p.settled) && (!p.settled || p.at.join() !== p.goal.join())) { p.at = p.goal; p.settled = true; p.g.position.copy(middle(p.at)); }
         p.bed = p.goalBed ?? null;
         p.hold(dark > 0.5 && p.weapon ? p.weapon : null);
       }
@@ -512,6 +578,10 @@ export function createScene(canvas, labels, island, { onPick, onAuto, load }) {
       p.pose(p.bed ? "sleep" : p.posing, dt, p.t);
       if (p.tinted && (p.tinted -= dt) <= 0) { p.tinted = 0; p.tint(false); }
       if (p.bubble) { if (!p.bubble.hidden && now > p.until) p.bubble.hidden = true; p.el.style.zIndex = p.bubble.hidden ? 2 : 3; }
+    }
+    if (own && land) {
+      moves?.(dt, now);
+      if (hovering && now - hoveredAt > 60) { hoveredAt = now; const box = canvas.getBoundingClientRect(); pointer?.hover(under(...hovering), hovering[0] - box.left, hovering[1] - box.top); }
     }
     builds.animate(now, dt, still.matches, [...actors.values()].filter((p) => p.person).map((p) => p.g.position));
     moveCamera(dt, now);
@@ -523,15 +593,15 @@ export function createScene(canvas, labels, island, { onPick, onAuto, load }) {
     if (++shadowTurn % 2 === 0) renderer.shadowMap.needsUpdate = true;
     renderer.render(scene, camera);
   }
-  let shadowTurn = 0;
+  let shadowTurn = 0, hoveredAt = 0;
   renderer.setAnimationLoop(frame);
 
   return {
-    update, say, lookAt,
+    update, say, lookAt, own: mine,
     acts: receive,
     details: (list) => builds.details(list),
-    think(id) { for (const [k, p] of actors) p.el?.classList.toggle("thinking", k === id); },
-    follow(id) { setAuto(false); following = id; going = null; },
+    think(ids) { for (const [k, p] of actors) p.el?.classList.toggle("thinking", ids.includes(k)); },
+    follow(id) { if (own) return; setAuto(false); following = id; going = null; },
     /** Goes along with whoever does something, until someone takes hold of the camera. */
     auto(on) { setAuto(on); if (!on) following = null; },
     overview() { setAuto(false); following = null; going = whole(); },
