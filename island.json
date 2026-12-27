@@ -29,5 +29,41 @@
     "hall": { "shape": "hall", "needs": { "wood": 8, "stone": 6, "clay": 4 }, "about": "large enough for everyone" },
     "tower": { "shape": "tower", "needs": { "stone": 9, "wood": 3 }, "about": "seen from everywhere on the island" },
     "monument": { "shape": "monument", "needs": { "stone": 5 }, "about": "it means whatever its builders say it means" }
+  },
+  "blocks": {
+    "size": [12, 10, 12],
+    "ticksPerTurn": 20,
+    "daylight": { "from": 7, "to": 19 },
+    "chestHolds": 20,
+    "kinds": {
+      "wood": { "needs": { "wood": 1 }, "makes": 8, "color": "#a9774a" },
+      "stone": { "needs": { "stone": 1 }, "makes": 8, "color": "#9aa3a5" },
+      "brick": { "needs": { "clay": 1 }, "makes": 8, "color": "#b5523b" },
+      "glass": { "needs": { "clay": 1 }, "makes": 8, "color": "#a9dcd6", "clear": true },
+      "tile": { "needs": { "clay": 1 }, "makes": 8, "color": "#efe4cf", "paint": true, "about": "in any color, such as tile red or tile #3355aa" },
+      "sign": { "needs": { "wood": 1 }, "makes": 4, "color": "#c79a63", "part": "sign", "about": "shows words in quotes to whoever comes by" },
+      "chest": { "needs": { "wood": 1 }, "makes": 1, "color": "#7b5232", "part": "chest", "about": "holds 20 things that anyone here can add to or take" },
+      "wire": { "needs": { "stone": 1 }, "makes": 16, "color": "#c9853f", "part": "wire" },
+      "redwire": { "needs": { "stone": 1 }, "makes": 16, "color": "#d0504a", "part": "wire" },
+      "bluewire": { "needs": { "stone": 1 }, "makes": 16, "color": "#4b86d0", "part": "wire" },
+      "generator": { "needs": { "stone": 1 }, "makes": 1, "color": "#d8a531", "part": "power", "about": "always on" },
+      "switch": { "needs": { "stone": 1 }, "makes": 4, "color": "#6f7f86", "part": "switch", "about": "stays on or off until someone uses it" },
+      "button": { "needs": { "stone": 1 }, "makes": 4, "color": "#6f7f86", "part": "button", "about": "on for one tick when someone uses it" },
+      "daylight": { "needs": { "stone": 1 }, "makes": 2, "color": "#f0c95a", "part": "daylight", "about": "on by day, off after dark" },
+      "presence": { "needs": { "stone": 1 }, "makes": 2, "color": "#a07bc0", "part": "presence", "about": "on while anyone is at this place" },
+      "gauge": { "needs": { "stone": 1 }, "makes": 2, "color": "#5f9e8f", "part": "gauge", "about": "on while the chests here hold at least the number given, as in gauge 15 1,0,1" },
+      "and": { "needs": { "stone": 1 }, "makes": 4, "color": "#4d6b7c", "part": "and", "about": "on when all inputs are on" },
+      "or": { "needs": { "stone": 1 }, "makes": 4, "color": "#4d6b7c", "part": "or", "about": "on when any input is on" },
+      "not": { "needs": { "stone": 1 }, "makes": 4, "color": "#4d6b7c", "part": "not", "about": "on when no input is on" },
+      "xor": { "needs": { "stone": 1 }, "makes": 4, "color": "#4d6b7c", "part": "xor", "about": "on when an odd number of inputs are on" },
+      "delay": { "needs": { "stone": 1 }, "makes": 4, "color": "#4d6b7c", "part": "delay", "about": "repeats its input some ticks later, as in delay east 5 3,0,2" },
+      "toggle": { "needs": { "stone": 1 }, "makes": 4, "color": "#4d6b7c", "part": "toggle", "about": "changes between on and off each time its input turns on" },
+      "lamp": { "needs": { "clay": 1 }, "makes": 4, "color": "#ffd777", "part": "lamp", "paint": true, "about": "in any color" },
+      "door": { "needs": { "wood": 1 }, "makes": 2, "color": "#8a5a36", "part": "door", "about": "open while it has power" },
+      "bell": { "needs": { "stone": 1 }, "makes": 1, "color": "#d9b13b", "part": "bell", "about": "rings when its power turns on and the whole island hears it, with words in quotes if you add them" },
+      "harvester": { "needs": { "stone": 2, "wood": 1 }, "makes": 1, "color": "#4f8a6a", "part": "harvest", "atMost": 3, "about": "gathers 1 of what this place offers into the chests here every turn it has power; up to 3 count at a place" },
+      "sprinkler": { "needs": { "stone": 2, "clay": 1 }, "makes": 1, "color": "#3f8fb5", "part": "grow", "atMost": 1, "about": "makes what this place offers come back faster while it has power; 1 counts at a place" },
+      "heater": { "needs": { "stone": 2, "clay": 1 }, "makes": 1, "color": "#c9643c", "part": "heat", "restBonus": 20, "about": "resting here restores more energy while it has power" }
+    }
   }
 }

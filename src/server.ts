@@ -2,17 +2,18 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { extname, join, resolve } from "node:path";
+import { explain } from "./blocks.ts";
 import { loadConfig, villagerId, type Config, type Island } from "./config.ts";
 import { feedPage, feedXml } from "./feed.ts";
 import { Outside } from "./outside.ts";
-import { clean, clip } from "./world.ts";
+import { clean, clip } from "./text.ts";
 import { Refused, Worlds, type ModelChoice, type World } from "./worlds.ts";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const MIME: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".woff2": "font/woff2" };
 const lib = (p: string) => join(ROOT, "node_modules", p);
 const FILES: Record<string, string> = {
-  ...Object.fromEntries(["app.js", "ui.js", "worlds.js", "scene.js", "terrain.js", "style.css", "icon.svg"].map((f) => [`/${f}`, join(ROOT, "public", f)])),
+  ...Object.fromEntries(["app.js", "ui.js", "worlds.js", "blocks.js", "scene.js", "terrain.js", "style.css", "icon.svg"].map((f) => [`/${f}`, join(ROOT, "public", f)])),
   "/lib/three.module.js": lib("three/build/three.module.js"),
   "/lib/three.core.js": lib("three/build/three.core.js"),
   "/lib/OrbitControls.js": lib("three/examples/jsm/controls/OrbitControls.js"),
@@ -58,6 +59,7 @@ export function createVillageServer(opts: { worlds: Worlds; config: Config; isla
       away: state.away.map((v) => ({ id: v.id, name: v.name, color: v.color })),
       waiting: sim.waiting.map((w) => (who.kind === "keeper" ? w : { ...w, reason: "" })),
       buildings: state.buildings, customs: state.customs, stock: state.stock, bottlesAfloat: store.countAfloat(),
+      yards: Object.entries(state.yards).map(([place, y]) => ({ place, version: y.version, signals: y.signals })),
       ...(who.kind === "keeper" ? { usage: worlds.ledger.today(), budget: config.budget, problems: Object.fromEntries(sim.problems) } : {}),
     };
   };
@@ -135,13 +137,13 @@ export function createVillageServer(opts: { worlds: Worlds; config: Config; isla
     if (path === "/api/session" || path === "/api/models" || path.startsWith("/api/worlds")) {
       if (route === "GET /api/session") return json(res, 200, { role: who.kind, demo, world: who.kind === "visitor" ? who.world : worlds.open?.id ?? null });
       if (who.kind !== "keeper") throw new HttpError(403, "Only the keeper can do that.");
-      if (route === "GET /api/models") return json(res, 200, { providers: await worlds.models(), lineup: config.villagers.map(({ name, color, provider, model }) => ({ name, color, provider, model })) });
+      if (route === "GET /api/models") return json(res, 200, { providers: await worlds.models(), lineup: config.villagers.map(({ name, color, provider, model }) => ({ name, color, provider, model })), building: config.building });
       if (route === "GET /api/worlds") return json(res, 200, worlds.list().map((w) => worlds.summary(w)).sort((a, b) => b.played - a.played));
       if (method !== "POST") throw new HttpError(404, "Nothing here.");
       const b = await body(req);
       const id = String(b.id ?? "");
       if (route === "POST /api/worlds") {
-        const w = worlds.create(b.name, asList(b.villagers).map((v) => ({ name: clean(v.name, 20), color: String(v.color ?? ""), ...choice(v) })));
+        const w = worlds.create(b.name, asList(b.villagers).map((v) => ({ name: clean(v.name, 20), color: String(v.color ?? ""), ...choice(v) })), b.building);
         worlds.switchTo(w.id);
         keeperMoved();
         return json(res, 201, worlds.summary(w));
@@ -151,7 +153,7 @@ export function createVillageServer(opts: { worlds: Worlds; config: Config; isla
       if (route === "POST /api/worlds/rename") { worlds.rename(id, b.name); return json(res, 200, { ok: true }); }
       if (route === "POST /api/worlds/copy") {
         const swaps = Object.fromEntries(asList(b.models).map((m) => [villagerId(String(m.villager ?? "")), choice(m)]));
-        return json(res, 201, worlds.summary(await worlds.copy(id, b.name, swaps)));
+        return json(res, 201, worlds.summary(await worlds.copy(id, b.name, swaps, b.building)));
       }
       if (route === "POST /api/worlds/remove") {
         await worlds.remove(id);
@@ -160,13 +162,15 @@ export function createVillageServer(opts: { worlds: Worlds; config: Config; isla
       }
       throw new HttpError(404, "Nothing here.");
     }
-    if (route === "GET /api/island") return json(res, 200, island);
-
     const world = who.kind === "visitor" ? worlds.get(who.world) : worlds.open;
     if (!world) throw new HttpError(409, "No world is open. Open or create one first.");
     const { store, sim } = world;
     const tell = (event: unknown) => { for (const [stream, s] of streams) if (s.world === world.id) send(stream, { type: "event", event }); };
 
+    if (route === "GET /api/island") return json(res, 200, { ...island, yards: sim.village.hasBlocks });
+    if (route === "GET /api/yards") {
+      return json(res, 200, Object.entries(sim.village.state.yards).map(([place, y]) => ({ place, version: y.version, blocks: y.blocks, works: y.works, store: y.store, report: explain(y, island.blocks, 40) })));
+    }
     if (route === "GET /api/stream") {
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" });
       streams.set(res, { who, world: world.id });

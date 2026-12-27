@@ -2,9 +2,10 @@ import { createScene } from "/scene.js";
 import { $, api, h, swatch, when } from "/ui.js";
 import { drawWorlds } from "/worlds.js";
 
+let yards = [], yardsAt = "";
 let state, island, scene, events = [], moreEvents = true;
 let tab = "story", chosen = null, detail = null, dayIndex = null, showThoughts = true;
-const TABS = [["story", "Story"], ["people", "Villagers"], ["compare", "Compare"], ["paper", "Paper"], ["bottles", "Bottles"], ["keeper", "Keeper"]];
+const TABS = [["story", "Story"], ["people", "Villagers"], ["compare", "Compare"], ["builds", "Builds"], ["paper", "Paper"], ["bottles", "Bottles"], ["keeper", "Keeper"]];
 
 const clock = (x) => `${String(Math.floor(x)).padStart(2, "0")}:${String(Math.round((x % 1) * 60)).padStart(2, "0")}`;
 const find = (id) => state.villagers.find((v) => v.id === id) ?? state.away.find((v) => v.id === id);
@@ -28,13 +29,14 @@ function drawHud() {
   $("status").textContent = [state.demo && "Demo: these villagers follow a script. No AI is running.", STATUS[state.status]].filter(Boolean).join(" ");
 }
 function drawTabs() {
-  $("tabs").replaceChildren(...TABS.filter(([k]) => k !== "keeper" || state.role === "keeper").map(([k, label]) =>
+  $("tabs").replaceChildren(...TABS.filter(([k]) => (k !== "keeper" || state.role === "keeper") && (k !== "builds" || island.yards)).map(([k, label]) =>
     h("button", { role: "tab", id: `tab-${k}`, "aria-selected": String(tab === k), "aria-controls": "content", onclick: () => open(k) }, label)));
   $("content").setAttribute("aria-labelledby", `tab-${tab}`);
 }
 function open(next) {
   tab = next;
   if (next === "people") chosen = null;
+  if (next === "builds") void loadYards();
   drawTabs();
   $("content").scrollTop = 0;
   draw();
@@ -53,6 +55,7 @@ function eventView(e) {
   }[e.kind]?.() ?? [who, ` ${e.text}`];
   return h("div", { className: `event ${e.kind}` }, dot(e.actor), h("div", {}, h("p", {}, ...line),
     e.kind === "outside" && e.data?.found && h("details", {}, h("summary", {}, "What they heard"), h("p", { className: "small" }, e.data.found)),
+    e.kind === "blocks" && h("details", {}, h("summary", {}, "See the design"), h("p", { className: "small design" }, e.data.design), e.data.problems.length > 0 && h("p", { className: "soft small" }, `Went wrong: ${e.data.problems.join(" ")}`)),
     e.kind === "publish" && h("details", {}, h("summary", {}, "Read it"), h("p", {}, e.data.body))));
 }
 function storyView() {
@@ -115,7 +118,7 @@ function personView() {
   const latest = i === snaps.length - 1;
   return h("div", { className: "stack" },
     h("button", { className: "link", onclick: () => { chosen = null; draw(); } }, "All villagers"),
-    h("div", { className: "tight" }, h("h2", {}, dot(v.id), ` ${v.name}`), h("p", { className: "soft" }, `Runs on ${v.model}. At the ${placeName(v.place)}, carrying ${things(v.inventory) || "nothing"}.`)),
+    h("div", { className: "tight" }, h("h2", {}, dot(v.id), ` ${v.name}`), h("p", { className: "soft" }, `Runs on ${v.model}. At the ${placeName(v.place)}, carrying ${[things(v.inventory), v.blocks && Object.keys(v.blocks).length > 0 && `finished blocks (${things(v.blocks)})`].filter(Boolean).join(" and ") || "nothing"}.`)),
     h("div", { className: "tight" }, gauge("Fullness", v.fullness), gauge("Energy", v.energy)),
     snaps.length > 1 && h("label", { className: "tight" }, h("span", {}, `Mind after day ${snaps[i].day}${latest ? ", the latest" : ""}`),
       h("input", { type: "range", id: "day", min: 0, max: snaps.length - 1, value: i, oninput: (e) => { dayIndex = Number(e.target.value); draw(); $("day")?.focus(); } }),
@@ -134,20 +137,44 @@ function personView() {
 }
 
 // Compare
-const MEASURES = [["said", "Spoke"], ["letters", "Letters"], ["gifts", "Gifts"], ["gathered", "Gathered"], ["built", "Built with"], ["customs", "Customs proposed"], ["lookups", "Radio"], ["articles", "Articles"], ["bottles", "Bottles answered"]];
+const MEASURES = [["said", "Spoke"], ["letters", "Letters"], ["gifts", "Gifts"], ["gathered", "Gathered"], ["built", "Built with"], ["blocks", "Blocks placed"], ["removed", "Blocks removed"], ["customs", "Customs proposed"], ["lookups", "Radio"], ["articles", "Articles"], ["bottles", "Bottles answered"]];
 function compareView() {
+  const measures = MEASURES.filter(([k]) => island.yards || !["blocks", "removed"].includes(k));
   const vs = state.villagers;
   const first = (v) => h("td", {}, dot(v.id), h("strong", {}, ` ${v.name}`), h("span", { className: "soft" }, v.model));
   const adopted = state.customs.filter((c) => c.status === "adopted"), open = state.customs.filter((c) => c.status === "proposed");
   const custom = (c) => h("li", {}, c.text, h("span", { className: "soft small" }, ` ${nameOf(c.by)}, day ${c.day}. ${c.supporters.length} for, ${c.opponents.length} against.`));
   return h("div", { className: "stack" },
     h("h2", {}, "What each one does"), h("p", { className: "soft" }, "Totals since arrival. Everyone starts with the same instructions and the same blank character."),
-    h("div", { className: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Villager"), MEASURES.map(([, l]) => h("th", {}, l)))), h("tbody", {}, vs.map((v) => h("tr", {}, first(v), MEASURES.map(([k]) => h("td", {}, String(v.stats[k] ?? 0)))))))),
+    h("div", { className: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Villager"), measures.map(([, l]) => h("th", {}, l)))), h("tbody", {}, vs.map((v) => h("tr", {}, first(v), measures.map(([k]) => h("td", {}, String(v.stats[k] ?? 0)))))))),
     h("h2", {}, "Who trusts whom"), h("p", { className: "soft" }, "Each row is one villager's view, from -5 to +5, updated every night."),
     h("div", { className: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Trust in"), vs.map((v) => h("th", {}, v.name)))), h("tbody", {}, vs.map((v) => h("tr", {}, h("td", {}, dot(v.id), ` ${v.name}`), vs.map((o) => h("td", {}, o === v ? "" : v.mind.relationships[o.id] ? trust(v.mind.relationships[o.id].trust) : h("span", { className: "soft" }, "?")))))))),
     h("h2", {}, "Customs"),
     adopted.length ? [h("h3", {}, "Adopted"), h("ul", { className: "plain" }, adopted.map(custom))] : h("p", { className: "soft" }, "The village has not agreed on any customs yet."),
     open.length > 0 && [h("h3", {}, "Under discussion"), h("ul", { className: "plain" }, open.toReversed().map(custom))]);
+}
+
+// Builds
+/** Fetches the yards again when a block has changed or, while they are on screen, when a turn has passed. */
+async function loadYards() {
+  const at = state.yards.map((y) => `${y.place} ${y.version}`).join();
+  if (at === yardsAt && tab !== "builds") return;
+  yardsAt = at;
+  try { yards = await api("yards"); } catch { yardsAt = ""; return; }
+  scene?.setYards(yards);
+  redraw(["builds"]);
+}
+function buildsView() {
+  const used = yards.filter((y) => Object.keys(y.blocks).length);
+  return h("div", { className: "stack" }, h("p", { className: "soft" }, "Built block by block from the villagers' own designs. Anyone in the village can change them."),
+    used.length ? used.map((y) => {
+      const n = Object.keys(y.blocks).length, chests = things(y.store), signs = Object.values(y.blocks).filter((b) => b.s);
+      return h("section", { className: "note tight" }, h("div", { className: "row between" }, h("h3", {}, placeName(y.place)), scene && h("button", { className: "plain", onclick: () => scene.lookAt(y.place) }, "Look closer")),
+        h("p", { className: "soft small" }, `${count(n)} ${n === 1 ? "block" : "blocks"}${chests ? `. The chests hold ${chests}` : ""}`),
+        y.works.length > 0 && h("ul", { className: "plain" }, y.works.map((w) => h("li", {}, dot(w.by), " ", h("strong", {}, w.name), h("span", { className: "soft small" }, ` begun by ${nameOf(w.by)} on day ${w.day}`)))),
+        signs.length > 0 && h("p", {}, signs.slice(0, 8).map((b) => `“${b.s}”`).join(" ")),
+        y.report.length > 0 && h("details", {}, h("summary", {}, "What the electric parts are doing"), h("ul", { className: "plain small" }, y.report.map((l) => h("li", {}, l)))));
+    }) : h("p", {}, "Nobody has built anything with blocks yet."));
 }
 
 // Paper, bottles, keeper: loaded when opened
@@ -207,7 +234,7 @@ const keeperView = () => loaded(async () => [await api("usage"), await api("invi
   ];
 });
 
-const VIEWS = { story: storyView, people: peopleView, compare: compareView, paper: paperView, bottles: bottlesView, keeper: keeperView };
+const VIEWS = { story: storyView, people: peopleView, compare: compareView, builds: buildsView, paper: paperView, bottles: bottlesView, keeper: keeperView };
 function draw() { $("content").replaceChildren(VIEWS[tab]()); }
 /** Redraws for live updates without disturbing someone who is reading, typing or choosing. */
 function redraw(kinds) {
@@ -235,6 +262,7 @@ function onMessage(m) {
   state = m;
   drawHud();
   scene?.update(state);
+  if (island.yards) void loadYards();
   if (first) { if (state.role === "keeper" && state.status !== "running") tab = "keeper"; drawTabs(); draw(); }
   else if (was !== state.status && tab === "keeper") draw();
   else redraw(["people", "compare"]);

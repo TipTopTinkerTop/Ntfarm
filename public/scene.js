@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { OrbitControls } from "/lib/OrbitControls.js";
+import { createYards, CELL } from "/blocks.js";
 import { makeTerrain, mix, random, smooth } from "/terrain.js";
 
 const C = (hex) => new THREE.Color(hex);
@@ -54,7 +55,7 @@ export function createScene(canvas, labels, island, { onPick }) {
   renderer.shadowMap.enabled = true;
   const scene = new THREE.Scene();
   scene.background = C("#a9d8e6");
-  const { height, onPath, reach } = makeTerrain(island.places);
+  const { height, onPath, reach, yards, inYard } = makeTerrain(island.places, island.yards ? island.blocks.size[0] * CELL : 0);
   scene.fog = new THREE.Fog("#a9d8e6", reach * 3.2, reach * 7);
   const camera = new THREE.PerspectiveCamera(38, 1, 0.5, 600);
   const controls = new OrbitControls(camera, canvas);
@@ -112,7 +113,7 @@ export function createScene(canvas, labels, island, { onPick }) {
     const near = grove && tries % 3 === 0;
     const x = near ? grove.x + (r() - 0.5) * 26 : (r() - 0.5) * reach * 2.7, z = near ? grove.z + (r() - 0.5) * 26 : (r() - 0.5) * reach * 2.7;
     const y = height(x, z), clear = Math.min(...island.places.map((p) => Math.hypot(p.x - x, p.z - z)));
-    if (y < 0.55 || clear < 8.6 || onPath(x, z) < 1.8) continue;
+    if (y < 0.55 || clear < 8.6 || onPath(x, z) < 1.8 || inYard(x, z, 1.2)) continue;
     const kind = y < 1.05 ? "palm" : y > 7 ? "rock" : near || r() < 0.16 ? "pine" : r() < 0.05 ? "rock" : null;
     if (!kind || spots.pine.length + spots.palm.length > 230 || Object.values(spots).flat().some((s) => Math.hypot(s.x - x, s.z - z) < (kind === "palm" ? 3.4 : 1.7))) continue;
     if (kind === "palm" && r() < 0.6) continue;
@@ -185,7 +186,7 @@ export function createScene(canvas, labels, island, { onPick }) {
       const a = 0.4 + k * 2.4, x = p.x + Math.cos(a) * d, z = p.z + Math.sin(a) * d;
       const uneven = Math.max(...[[1.6, 1.4], [-1.6, 1.4], [1.6, -1.4], [-1.6, -1.4]].map(([dx, dz]) => Math.abs(height(x + dx, z + dz) - level)));
       const crowded = ring.some((q) => Math.hypot(q.x - x, q.z - z) < 4);
-      if (!crowded) ring.push({ x, z, cost: uneven * 4 + (onPath(x, z) < 2.4 ? 3 : 0) + d * 0.1 });
+      if (!crowded) ring.push({ x, z, cost: uneven * 4 + (onPath(x, z) < 2.4 ? 3 : 0) + (inYard(x, z, 2) ? 40 : 0) + d * 0.1 });
     }
     return [p.id, ring.sort((a, b) => a.cost - b.cost)];
   }));
@@ -216,6 +217,17 @@ export function createScene(canvas, labels, island, { onPick }) {
       anchors.push(anchor);
       built.set(b.id, { g, missing, anchor });
     }
+  }
+
+  // Yards for blocks
+  const blockYards = createYards({ scene, rules: island.blocks, yards, height, anchors, labelFor, onLook: (place) => lookAt(place) });
+  let lookingAt = null;
+  function lookAt(place) {
+    const y = yards.get(place);
+    if (!y) return;
+    following = null;
+    returning = false;
+    lookingAt = new THREE.Vector3(y.x, height(y.x, y.z) + 1.2, y.z);
   }
 
   // Villagers
@@ -280,6 +292,7 @@ export function createScene(canvas, labels, island, { onPick }) {
     sun.position.set(Math.cos(angle) * 80, 22 + Math.sin(angle) * 62, 42);
     const dark = Math.max(smooth(17.5, 20.5, h), 1 - smooth(5.5, 7.5, h));
     M.window.emissiveIntensity = dark * 1.4;
+    blockYards.light(dark);
     seaMaterial.color.set("#2f93a6").lerp(C("#1c3c66"), dark * 0.85);
   }
 
@@ -305,7 +318,7 @@ export function createScene(canvas, labels, island, { onPick }) {
     const hit = ray.intersectObjects([...people.values()].map((p) => p.g), true)[0];
     if (hit) onPick(hit.object.userData.villager);
   });
-  controls.addEventListener("start", () => { following = null; });
+  controls.addEventListener("start", () => { following = lookingAt = null; });
 
   const home = camera.position.clone();
   let returning = false;
@@ -369,6 +382,14 @@ export function createScene(canvas, labels, island, { onPick }) {
       camera.position.lerp(home, t);
       if (camera.position.distanceTo(home) < 0.3) returning = false;
     }
+    if (lookingAt) {
+      const t = 1 - Math.exp(-dt * 4), from = controls.target.clone();
+      controls.target.lerp(lookingAt, t);
+      camera.position.add(controls.target.clone().sub(from));
+      if (camera.position.distanceTo(controls.target) > 19) camera.position.lerp(controls.target, t * 0.6);
+      else if (controls.target.distanceTo(lookingAt) < 0.05) lookingAt = null;
+    }
+    blockYards.animate(now, still.matches);
     const target = following && people.get(following)?.g.position;
     if (target) {
       const t = 1 - Math.exp(-dt * 3), from = controls.target.clone();
@@ -382,10 +403,12 @@ export function createScene(canvas, labels, island, { onPick }) {
   renderer.setAnimationLoop(frame);
 
   return {
-    update(state) { hour = state.hour; setBuildings(state.buildings); setVillagers(state.villagers, state.thinking); setBottles(state.bottlesAfloat); },
+    update(state) { hour = state.hour; setBuildings(state.buildings); setVillagers(state.villagers, state.thinking); setBottles(state.bottlesAfloat); blockYards.signals(state.yards); },
+    setYards: (list) => blockYards.set(list),
+    lookAt,
     think(id) { for (const [k, p] of people) p.el.classList.toggle("thinking", k === id); },
     say,
-    follow(id) { following = id; returning = false; },
-    overview() { following = null; returning = true; },
+    follow(id) { following = id; returning = false; lookingAt = null; },
+    overview() { following = lookingAt = null; returning = true; },
   };
 }

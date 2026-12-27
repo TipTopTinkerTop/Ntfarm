@@ -1,5 +1,6 @@
 {
   "villageName": "Holm",
+  "building": "both",
   "pace": {
     "turnSeconds": 60,
     "roundsPerDay": 10,

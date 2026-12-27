@@ -52,6 +52,15 @@ function modelPicker(providers, value, label) {
 }
 const choice = ({ provider, model, price }) => ({ provider, model, ...(price?.input >= 0 && price?.output >= 0 ? { price } : {}) });
 
+const BUILDING = [
+  ["both", "Ready-made buildings and blocks", "Villagers can raise a hut or a tower in one step, and design their own things from blocks and electricity."],
+  ["blocks", "Blocks only", "Everything they build is their own design. Hardest for small models."],
+  ["buildings", "Ready-made buildings only", "Huts, gardens, towers and so on, without blocks or electricity. Uses the fewest tokens."],
+];
+/** Chooses what villagers can build. `value.building` is changed in place. */
+const buildingPicker = (value) => h("fieldset", { className: "options" }, h("legend", {}, "What they can build"), BUILDING.map(([k, title, about]) =>
+  h("label", {}, h("input", { type: "radio", name: "building", checked: value.building === k, onchange: () => { value.building = k; } }), h("span", {}, title, h("span", { className: "soft small" }, about)))));
+
 function providerNotes(providers) {
   const missing = providers.filter((p) => p.reason);
   return missing.length > 0 && h("p", { className: "soft small" }, `Not available: ${missing.map((p) => `${nameOf(p.provider)} (${p.reason})`).join(", ")}. Keys go in the .env file; restart after adding one.`);
@@ -114,7 +123,7 @@ export async function drawWorlds(root, goBack) {
 
   async function newView(first = false) {
     page(h("h1", {}, first === true ? "Create your first world" : "New world"), h("p", { className: "soft" }, "Looking for models…"));
-    const { providers, lineup } = await api("models");
+    const { providers, lineup, building } = await api("models");
     const available = providers.filter((p) => !p.reason).flatMap((p) => [...p.models.map((m) => m.model), ...p.more].map((model) => ({ provider: p.provider, model })));
     if (!available.length) {
       return page(h("h1", {}, "No AI models yet"), h("p", {}, "The villagers need at least one model to think with. Add a key to the .env file and restart, or start your own model server."), providerNotes(providers),
@@ -136,14 +145,16 @@ export async function drawWorlds(root, goBack) {
         [...rows.querySelectorAll(".member")].at(-1).querySelector("input:not([type])").focus();
       } }, "Add a villager")));
     drawRows();
+    const rules = { building };
     const name = h("input", { id: "world-name", maxLength: 40, required: true, placeholder: "Holm" });
     const error = h("p", { className: "error", role: "alert" });
     const create = h("button", { className: "main" }, "Create world");
     const check = checker(() => cast.map(choice));
     page(h("h1", {}, first === true ? "Create your first world" : "New world"),
-      h("form", { className: "stack", onsubmit: (e) => { e.preventDefault(); void attempt(create, error, async () => { await api("worlds", { name: name.value, villagers: cast.map((v) => ({ name: v.name, color: v.color, ...choice(v) })) }); reopen(); }); } },
+      h("form", { className: "stack", onsubmit: (e) => { e.preventDefault(); void attempt(create, error, async () => { await api("worlds", { name: name.value, villagers: cast.map((v) => ({ name: v.name, color: v.color, ...choice(v) })), building: rules.building }); reopen(); }); } },
         h("div", { className: "tight" }, h("label", { htmlFor: "world-name" }, "Name of the island"), name),
         h("fieldset", { className: "lineup" }, h("legend", {}, "Villagers and their models"), h("p", { className: "soft" }, "Models stay fixed once the world exists, so you can compare them fairly. A saved copy can use others. Prices are per million tokens."), providerNotes(providers), rows),
+        buildingPicker(rules),
         h("div", { className: "row" }, create, check.button, first !== true && h("button", { type: "button", className: "link", onclick: () => show(listView) }, "Cancel")), error, check.out,
         h("p", { className: "soft small" }, "The new world opens paused, so the villagers do nothing until you press Start. Checking a paid model uses a few tokens.")));
     name.focus();
@@ -153,7 +164,7 @@ export async function drawWorlds(root, goBack) {
     page(h("h1", {}, `Copy ${w.name}`), h("p", { className: "soft" }, "Looking for models…"));
     const { providers } = await api("models");
     const usable = providers.some((p) => !p.reason && (p.models.length || p.more.length));
-    const swaps = new Map();
+    const swaps = new Map(), rules = { building: w.building };
     const name = h("input", { id: "copy-name", maxLength: 40, required: true, value: `${w.name}, day ${w.day}`.slice(0, 40) });
     const error = h("p", { className: "error", role: "alert" });
     const save = h("button", { className: "main" }, "Save copy");
@@ -174,9 +185,10 @@ export async function drawWorlds(root, goBack) {
       return row;
     };
     page(h("h1", {}, `Copy ${w.name}`), h("p", { className: "soft" }, "The copy holds everything up to now: the island, memories, history and paper. From there it goes its own way. Invitations are not copied."),
-      h("form", { className: "stack", onsubmit: (e) => { e.preventDefault(); void attempt(save, error, async () => { await api("worlds/copy", { id: w.id, name: name.value, models: [...swaps].map(([villager, v]) => ({ villager, ...choice(v) })) }); await show(listView); }); } },
+      h("form", { className: "stack", onsubmit: (e) => { e.preventDefault(); void attempt(save, error, async () => { await api("worlds/copy", { id: w.id, name: name.value, models: [...swaps].map(([villager, v]) => ({ villager, ...choice(v) })), building: rules.building }); await show(listView); }); } },
         h("div", { className: "tight" }, h("label", { htmlFor: "copy-name" }, "Name of the copy"), name),
         h("fieldset", { className: "lineup" }, h("legend", {}, "Models"), h("p", { className: "soft" }, "Keep them as they are, or let someone carry on with a different mind and the same memories."), w.villagers.map(member)),
+        buildingPicker(rules),
         h("div", { className: "row" }, save, check.button, h("button", { type: "button", className: "link", onclick: () => show(listView) }, "Cancel")), error, check.out));
     name.select();
   }

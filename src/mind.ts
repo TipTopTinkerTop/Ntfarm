@@ -1,4 +1,6 @@
-import { ACTIONS, clean, clamp, listItems, type Mind, type Move, type Village, type Villager } from "./world.ts";
+import { describe, explain, guide } from "./blocks.ts";
+import { clean } from "./text.ts";
+import { ACTIONS, clamp, listItems, type Mind, type Move, type Village, type Villager } from "./world.ts";
 
 const str = (description: string) => ({ type: "string", description });
 const strings = (description: string) => ({ type: "array", items: { type: "string" }, description });
@@ -9,7 +11,7 @@ export const TURN_SCHEMA = object({
   say: str("What you say aloud to whoever is at the same place. Empty string to stay silent."),
   action: { type: "string", enum: [...ACTIONS], description: "One action from the list of what you can do right now." },
   target: str("The action's target exactly as listed, or an empty string."),
-  text: str("The words the action needs (letter, reply, article, custom, name, topic), or an empty string."),
+  text: str("The words the action needs (letter, reply, article, custom, name, topic, block design), or an empty string."),
 });
 export const REFLECTION_SCHEMA = object({
   mood: str("One to three words."),
@@ -33,9 +35,9 @@ How life works
 - A day has ${config.pace.roundsPerDay} turns. Each turn you may say something aloud and do one thing.
 - Only people at the same place hear you. Letters reach anyone, anywhere.
 - Work costs energy; resting restores it. Fullness falls over time; eating restores it. With too little energy you cannot work, and at zero fullness the only work you can manage is gathering food. Nobody dies.
-- Buildings: ${Object.entries(island.buildings).map(([k, b]) => `${k} (${listItems(b.needs)}; ${b.about})`).join(", ")}.
-- A custom is adopted when more than half the village supports it.
-- Each night you look back on the day and decide what to carry with you.
+${config.building === "blocks" ? "" : `- Ready-made buildings: ${Object.entries(island.buildings).map(([k, b]) => `${k} (${listItems(b.needs)}; ${b.about})`).join(", ")}.
+`}- A custom is adopted when more than half the village supports it.
+- Each night you look back on the day and decide what to carry with you.${village.hasBlocks ? `\n\n${guide(island.blocks)}` : ""}
 
 Places
 ${island.places.map((p) => `- ${p.name}: ${p.about}${p.resource ? ` You can gather ${p.resource} here.` : ""}`).join("\n")}
@@ -69,10 +71,28 @@ Lasting memories:
 ${bullets(m.memories, "None yet.")}`;
 }
 
+/** What stands in the yard here, in the same words used to build it, and how the machines behaved. */
+function yardText(village: Village, v: Villager): string {
+  const { state, island } = village, yard = village.yard(v.place);
+  const elsewhere = Object.entries(state.yards).filter(([id]) => id !== v.place).flatMap(([id, y]) => (y.works.length ? [`${y.works.map((w) => `"${w.name}" (${village.nameOf(w.by)})`).join(", ")} at the ${village.place(id).name}`] : []));
+  const inHand = listItems(v.blocks ?? {}), lines: string[] = [];
+  if (!yard || !Object.keys(yard.blocks).length) lines.push("The yard here is empty.");
+  else {
+    lines.push(`In the yard here: ${describe(yard, island.blocks)}`);
+    if (yard.works.length) lines.push(`Named: ${yard.works.map((w) => `"${w.name}", from ${w.from.join(",")} to ${w.to.join(",")}, begun by ${village.nameOf(w.by)}`).join("; ")}`);
+    if (Object.values(yard.blocks).some((b) => island.blocks.kinds[b.k]?.part === "chest")) lines.push(`The chests here hold: ${listItems(yard.store) || "nothing"}`);
+    const parts = explain(yard, island.blocks);
+    if (parts.length) lines.push(`What the electric parts here did in the last turn:\n${bullets(parts, "")}`);
+  }
+  if (elsewhere.length) lines.push(`Built elsewhere: ${elsewhere.join("; ")}`);
+  if (inHand) lines.push(`Finished blocks in your hands: ${inHand}`);
+  return `\nBuilding yard:\n${lines.join("\n")}\n`;
+}
+
 const recentText = (v: Villager) => bullets(v.recent.map((r) => `Day ${r.day}, ${clock(r.hour)}: ${r.text}`), "Nothing yet. You have just arrived.");
 
 export function turnPrompt(village: Village, v: Villager, bottles: { id: number; sender: string; text: string }[]): string {
-  const s = village.state;
+  const s = village.state, { config } = village;
   const here = village.place(v.place);
   const present = village.at(v.place).filter((o) => o.id !== v.id).map((o) => o.name);
   const buildings = s.buildings.map((b) => `${b.type} "${b.name}" at the ${village.place(b.place)?.name}${b.done ? "" : ` (unfinished, still needs ${listItems(b.missing)})`}`);
@@ -89,12 +109,12 @@ What happened recently, oldest first:
 ${recentText(v)}
 
 The village:
-${bullets(buildings, "Nothing has been built yet.")}
+${bullets(buildings, config.building === "blocks" ? "No ready-made buildings." : "No ready-made buildings yet.")}
 Customs you all agreed on:
 ${bullets(adopted, "None yet.")}
 Customs being discussed:
 ${bullets(proposed, "None.")}
-${sea}${news}
+${village.hasBlocks ? yardText(village, v) : ""}${sea}${news}
 Now: day ${s.day}, ${clock(village.hour)}. You are at the ${here.name}. ${here.about}
 With you: ${present.join(", ") || "nobody"}.
 Fullness ${v.fullness}/100, energy ${v.energy}/100. You carry: ${listItems(v.inventory) || "nothing"}.
@@ -126,7 +146,7 @@ export function parseObject(text: string): Record<string, unknown> {
 
 export function parseMove(text: string): Move {
   const o = parseObject(text);
-  return { thought: clean(o.thought, 600), say: clean(o.say, 400), action: String(o.action ?? "wait"), target: String(o.target ?? ""), text: String(o.text ?? "") };
+  return { thought: clean(o.thought, 600), say: clean(o.say, 400), action: String(o.action ?? "wait"), target: String(o.target ?? ""), text: Array.isArray(o.text) ? o.text.join("; ") : String(o.text ?? "") };
 }
 
 export function parseReflection(text: string, village: Village, v: Villager): Mind {

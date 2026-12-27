@@ -1,3 +1,5 @@
+import * as yards from "./blocks.ts";
+import { clean, clip } from "./text.ts";
 import { villagerId, type Config, type Island, type Place } from "./config.ts";
 
 export interface Mind {
@@ -19,6 +21,8 @@ export interface Villager {
   recent: Memory[];
   links: Link[];
   printedOn?: number;
+  /** Finished blocks in hand, by kind. */
+  blocks?: Record<string, number>;
   stats: Record<string, number>;
 }
 export interface Building { id: number; type: string; name: string; place: string; founder: string; builders: string[]; missing: Record<string, number>; done: boolean }
@@ -29,6 +33,8 @@ export interface WorldState {
   /** Villagers who are not here now (no longer in the config, or their provider has no key). Kept so they can return. */
   away: Villager[];
   stock: Record<string, number>;
+  /** Building yards that have been used, by place. */
+  yards: Record<string, yards.Yard>;
 }
 export interface Option { action: string; targets: string[]; hint: string }
 export interface Move { thought: string; say: string; action: string; target: string; text: string }
@@ -46,13 +52,11 @@ export interface Beyond {
 }
 
 export const ACTIONS = [
-  "go", "gather", "eat", "rest", "give", "build", "write_letter", "propose_custom", "support_custom", "oppose_custom",
+  "go", "gather", "eat", "rest", "give", "build", "place_blocks", "use_switch", "take_from_chest", "put_in_chest", "write_letter", "propose_custom", "support_custom", "oppose_custom",
   "answer_bottle", "publish", "read_news", "look_up", "check_weather", "read_page", "wait",
 ] as const;
 
 const RECENT_LIMIT = 24;
-const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
-const clean = (s: unknown, n: number) => clip(String(s ?? "").replace(/\s+/g, " ").trim(), n);
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 export const listItems = (inv: Record<string, number>) => Object.entries(inv).filter(([, n]) => n > 0).map(([k, n]) => `${n} ${k}`).join(", ");
@@ -70,9 +74,10 @@ export class Village {
     this.emit = emit;
     this.beyond = beyond;
     this.state = saved ?? {
-      day: 1, round: 0, next: 0, seq: 0, villagers: [], away: [], buildings: [], customs: [],
+      day: 1, round: 0, next: 0, seq: 0, villagers: [], away: [], buildings: [], customs: [], yards: {},
       stock: Object.fromEntries(Object.entries(island.resources).map(([k, r]) => [k, r.max])),
     };
+    this.state.yards ??= {}; // worlds from before there were blocks
     // New villagers join, missing ones go away with their lives intact, and the rest carry on.
     const known = [...this.state.villagers, ...this.state.away];
     this.state.villagers = config.villagers.map((c) => {
@@ -104,6 +109,9 @@ export class Village {
     v.recent.push({ day: this.state.day, hour: this.hour, text });
     if (v.recent.length > RECENT_LIMIT) v.recent.splice(0, v.recent.length - RECENT_LIMIT);
   }
+  /** Whether this world has blocks: to build with now, or left standing from before. */
+  get hasBlocks() { return this.config.building !== "buildings" || Object.keys(this.state.yards).length > 0; }
+  yard(place: string): yards.Yard | null { return this.state.yards[place] ?? null; }
   private others(v: Villager) { return this.state.villagers.filter((o) => o.id !== v.id); }
 
   /** Everything this villager could do right now, with valid targets. */
@@ -119,7 +127,8 @@ export class Village {
     add("rest", "recover energy");
     const present = this.others(v).filter((o) => o.place === v.place);
     if (present.length && this.carried(v)) add("give", `give things away; target = who, text = what and how many (you carry ${listItems(v.inventory)})`, present.map((o) => o.name));
-    if (v.energy >= 10 && v.fullness > 0) {
+    const canWork = v.energy >= 10 && v.fullness > 0;
+    if (canWork && this.config.building !== "blocks") {
       const site = this.state.buildings.find((b) => b.place === v.place && !b.done);
       if (site) {
         if (Object.keys(site.missing).some((k) => v.inventory[k])) add("build", `add what you carry to the unfinished ${site.type} "${site.name}"`, [site.name]);
@@ -127,6 +136,18 @@ export class Village {
         const startable = Object.entries(this.island.buildings).filter(([, r]) => Object.keys(r.needs).some((k) => v.inventory[k]));
         if (startable.length) add("build", "start a building here with what you carry (others can add the rest); target = type, text = the name you give it", startable.map(([k]) => k));
       }
+    }
+    const yard = this.yard(v.place), rules = this.island.blocks;
+    if (canWork && this.config.building !== "buildings") {
+      const able = Object.keys(v.blocks ?? {}).length || Object.values(rules.kinds).some((k) => Object.entries(k.needs).every(([m, n]) => (v.inventory[m] ?? 0) >= n));
+      if (able || (yard && Object.keys(yard.blocks).length)) add("place_blocks", `build, change or remove blocks in the yard here${able ? "" : " (you carry nothing to make blocks from, so you can only remove)"}; target = a name for what you are making, text = the design`);
+    }
+    if (yard) {
+      const hands = yards.usable(yard, rules);
+      if (hands.length) add("use_switch", "flip a switch or press a button here; target = its position", hands.map((s) => s.at));
+      const stored = Object.keys(yard.store).filter((k) => yard.store[k]);
+      if (stored.length && this.carried(v) < this.island.carryLimit) add("take_from_chest", "take things from the chests here; target = what, text = how many", stored);
+      if (this.carried(v) && yards.held(yard) < yards.chestRoom(yard, rules)) add("put_in_chest", "put things in the chests here for anyone to use; target = what, text = how many", Object.keys(v.inventory));
     }
     add("write_letter", "send a private letter to anyone; target = who, text = the letter", this.others(v).map((o) => o.name));
     add("propose_custom", "propose a custom for the whole village; text = the custom");
@@ -165,6 +186,36 @@ export class Village {
     if (note) this.remember(v, note);
     v.energy = clamp(v.energy - 2, 0, 100);
     v.fullness = clamp(v.fullness - this.island.hungerPerTurn, 0, 100);
+    this.runYards();
+  }
+
+  /** Lets the electricity in every yard run for one turn. */
+  runYards() {
+    for (const [id, yard] of Object.entries(this.state.yards)) {
+      const rang = yards.run(yard, this.island.blocks, { hour: this.hour, present: this.at(id).length });
+      // A bell that rings turn after turn is only news the first time.
+      if (rang.length && !yard.ringing) {
+        const words = [...new Set(rang.filter(Boolean))].join(" ");
+        const text = `The bell at the ${this.place(id).name} rang${words ? `: "${words}"` : "."}`;
+        this.emit({ kind: "bell", actor: null, place: id, text });
+        for (const o of this.state.villagers) this.remember(o, text);
+      }
+      yard.ringing = rang.length > 0;
+    }
+  }
+  /** Machines that have power do their work once a round. */
+  private work() {
+    for (const [id, yard] of Object.entries(this.state.yards)) {
+      const res = this.place(id)?.resource, rules = this.island.blocks;
+      if (!res) continue;
+      const grown = yards.working(yard, rules, "grow").count;
+      this.state.stock[res] = clamp(this.state.stock[res]! + grown, 0, this.island.resources[res]!.max);
+      const n = Math.min(yards.working(yard, rules, "harvest").count, this.state.stock[res]!, yards.chestRoom(yard, rules) - yards.held(yard));
+      if (n < 1) continue;
+      this.state.stock[res]! -= n;
+      yard.store[res] = (yard.store[res] ?? 0) + n;
+      yard.made[res] = (yard.made[res] ?? 0) + n;
+    }
   }
 
   private async perform(v: Villager, m: Move): Promise<string> {
@@ -205,7 +256,8 @@ export class Village {
       }
       case "rest": {
         const bonus = Math.max(0, ...this.state.buildings.filter((b) => b.done && b.place === v.place).map((b) => this.island.buildings[b.type]?.restBonus ?? 0));
-        v.energy = clamp(v.energy + 25 + bonus, 0, 100);
+        const yard = this.yard(v.place), warmth = yard ? yards.working(yard, this.island.blocks, "heat").kind?.restBonus ?? 0 : 0;
+        v.energy = clamp(v.energy + 25 + Math.max(bonus, warmth), 0, 100);
         does("rest", "rested a while");
         return `I rested at the ${here.name}.`;
       }
@@ -231,6 +283,38 @@ export class Village {
         return `I gave ${what} to ${o.name}.`;
       }
       case "build": return this.build(v, target, clean(m.text, 60), does);
+      case "place_blocks": {
+        // Small models sometimes write the design where the name belongs.
+        const isDesign = (s: string) => /\d\s*,\s*\d+\s*,\s*\d/.test(s);
+        const misplaced = isDesign(m.target);
+        return this.placeBlocks(v, misplaced ? "" : clean(m.target, 40), misplaced && !isDesign(m.text) ? m.target : m.text, does);
+      }
+      case "use_switch": {
+        const at = target.replace(/[()\s]/g, ""), yard = this.yard(v.place)!;
+        const s = yards.usable(yard, this.island.blocks).find((x) => x.at === at);
+        if (!s) return `I wanted to use a switch at "${target}", but there is none.`;
+        const now = (yard.memory[at] ??= { on: false });
+        now.on = s.part === "button" || !now.on;
+        const what = s.part === "button" ? `pressed the button at ${at}` : `turned the switch at ${at} ${now.on ? "on" : "off"}`;
+        does("switch", what);
+        return `I ${what} at the ${here.name}.`;
+      }
+      case "take_from_chest":
+      case "put_in_chest": {
+        const yard = this.yard(v.place)!, taking = option.action === "take_from_chest";
+        const item = option.targets.find((x) => same(x, target)) ?? option.targets.find((x) => new RegExp(`\\b${x}\\b`, "i").test(`${target} ${m.text}`));
+        if (!item) return `I looked for "${target}" to ${taking ? "take from" : "put in"} the chest, but there was none.`;
+        const [from, to] = taking ? [yard.store, v.inventory] : [v.inventory, yard.store];
+        const room = taking ? this.island.carryLimit - this.carried(v) : yards.chestRoom(yard, this.island.blocks) - yards.held(yard);
+        const n = Math.min(from[item]!, room, Math.max(1, Number(/\d+/.exec(`${m.text} ${target}`)?.[0] ?? this.island.gatherAmount)));
+        from[item]! -= n;
+        if (!from[item]) delete from[item];
+        to[item] = (to[item] ?? 0) + n;
+        const what = taking ? `took ${n} ${item} from the chests` : `put ${n} ${item} in the chests`;
+        does("chest", what);
+        for (const o of this.at(v.place)) if (o !== v) this.remember(o, `${v.name} ${what} at the ${here.name}.`);
+        return `I ${what} at the ${here.name}.`;
+      }
       case "write_letter": {
         const o = person();
         const text = clean(m.text, 700);
@@ -349,6 +433,25 @@ export class Village {
     return `I added ${listItems(added)} to the ${b.type} "${b.name}". It still needs ${listItems(b.missing)}.`;
   }
 
+  private placeBlocks(v: Villager, name: string, design: string, does: (k: string, t: string, d?: Record<string, unknown>) => void): string {
+    const here = this.place(v.place), rules = this.island.blocks;
+    const yard = this.yard(v.place) ?? yards.newYard();
+    const hand = (v.blocks ??= {});
+    const r = yards.build(yard, rules, design, hand, v.inventory);
+    const trouble = r.problems.length ? ` Problems: ${r.problems.slice(0, 6).join(" ")}${r.problems.length > 6 ? ` And ${r.problems.length - 6} more.` : ""}` : "";
+    const placed = yards.counts(r.placed), removed = yards.counts(r.removed);
+    if (!placed && !removed) return `I changed nothing in the yard at the ${here.name}.${trouble || " The design held no new blocks."}`;
+    this.state.yards[v.place] = yard;
+    v.energy = clamp(v.energy - 10, 0, 100);
+    const work = r.touched.length ? yards.nameWork(yard, r.touched, name, v, this.state.day) : "";
+    this.count(v, "blocks", r.touched.length);
+    this.count(v, "removed", Object.values(r.removed).reduce((a, n) => a + n, 0));
+    const what = [placed && `placed ${placed} for "${work}"`, removed && `removed ${removed}`].filter(Boolean).join(" and ");
+    does("blocks", what, { work, design: clip(design.trim(), 3000), problems: r.problems.slice(0, 6) });
+    for (const o of this.at(v.place)) if (o !== v) this.remember(o, `${v.name} ${what} in the yard at the ${here.name}.`);
+    return `I ${what} in the yard at the ${here.name}.${trouble}`;
+  }
+
   /** A custom is settled once more than half of the whole village is on one side. */
   private settle(c: Custom) {
     const majority = this.state.villagers.length / 2;
@@ -362,6 +465,7 @@ export class Village {
 
   /** Moves the clock on one round. Returns true when the day is over. */
   endRound(): boolean {
+    this.work();
     this.state.round++;
     return this.state.round >= this.config.pace.roundsPerDay;
   }
@@ -369,6 +473,11 @@ export class Village {
   startDay() {
     this.state.day++;
     this.state.round = 0;
+    for (const [id, yard] of Object.entries(this.state.yards)) {
+      const made = listItems(yard.made);
+      yard.made = {};
+      if (made) this.emit({ kind: "machines", actor: null, place: id, text: `Machines at the ${this.place(id).name} gathered ${made} yesterday.` });
+    }
     const bonus: Record<string, number> = {};
     for (const b of this.state.buildings) {
       if (b.done) for (const [k, n] of Object.entries(this.island.buildings[b.type]?.regrow ?? {})) bonus[k] = (bonus[k] ?? 0) + n;
@@ -381,4 +490,4 @@ export class Village {
     this.emit({ kind: "day", actor: null, place: null, text: `Day ${this.state.day} begins.` });
   }
 }
-export { clean, clip, clamp };
+export { clamp };

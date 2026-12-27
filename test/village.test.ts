@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
+import * as blocks from "../src/blocks.ts";
 import { loadConfig, validateConfig, type VillagerConfig } from "../src/config.ts";
 import { Ledger, Store } from "../src/db.ts";
 import { parseMove, parseReflection, TURN_SCHEMA, turnPrompt } from "../src/mind.ts";
@@ -213,6 +214,169 @@ test("giving cannot create or destroy goods", async () => {
   assert.deepEqual(moss.inventory, { stone: 10, fish: 2 });
   await village.act(wren, move({ action: "give", target: "Moss", text: "gold" }));
   assert.match(wren.recent.at(-1)!.text, /did not have/);
+});
+
+const RULES = loadConfig(ROOT, true).island.blocks;
+const plenty = () => ({ wood: 999, stone: 999, clay: 999 });
+/** Builds a design in an empty yard and runs it for one turn. */
+function circuit(design: string, now = { hour: 12, present: 0 }) {
+  const yard = blocks.newYard();
+  const r = blocks.build(yard, RULES, design, {}, plenty());
+  assert.deepEqual(r.problems, []);
+  const run = (at = now) => blocks.run(yard, RULES, at);
+  const seen = (at: string) => Object.entries(yard.signals).find(([, list]) => list.split(" ").includes(at))?.[0] ?? "0".repeat(RULES.ticksPerTurn);
+  const settled = (at: string) => seen(at).endsWith("1");
+  return { yard, run, seen, settled, set: (at: string, on: boolean) => { yard.memory[at] = { on }; } };
+}
+
+test("designs are read, paid for, and explained when they go wrong", () => {
+  const yard = blocks.newYard(), hand = {}, goods = { wood: 5, clay: 1 };
+  const r = blocks.build(yard, RULES, 'wood 0,0,0 to 4,0,4; WOOD walls (0,1,0) (4,1,4)\ntile red 0,2,0; sign 1,2,0 "Mind the gap; really"; wod 1,1,1; wood 11,0,11 12,0,11; and 6,0,6; wood 0,0,0 0,2,0', hand, goods);
+  assert.equal(r.placed.wood, 40);
+  assert.equal(Object.keys(yard.blocks).length, 41);
+  assert.deepEqual(goods, {});
+  assert.deepEqual(hand, { tile: 7 });
+  assert.equal(yard.blocks["0,2,0"]!.c, "#c8413b");
+  assert.match(r.problems.join("\n"), /no block called "wod"[^]*ends at 11,9,11[^]*needs the direction[^]*Not enough material for 1 wood, 1 sign[^]*1 cell was already taken/);
+  const back = blocks.build(yard, RULES, "remove 0,0,0 11,9,11", hand, goods);
+  assert.deepEqual(back.removed, { wood: 40, tile: 1 });
+  assert.deepEqual(hand, { tile: 8, wood: 40 });
+  assert.equal(Object.keys(yard.blocks).length, 0);
+});
+
+test("a yard described in words builds the same yard again", () => {
+  const random = seeded(3), kinds = Object.keys(RULES.kinds).filter((k) => !["and", "or", "not", "xor", "delay", "toggle"].includes(k));
+  const yard = blocks.newYard(), n = (max: number) => Math.floor(random() * max);
+  for (let i = 0; i < 60; i++) { const p = [n(10), n(8), n(10)]; blocks.build(yard, RULES, `${kinds[n(kinds.length)]} ${p} ${p.map((x) => x + n(2))}`, {}, plenty()); }
+  blocks.build(yard, RULES, 'remove 11,0,0 11,3,3; delay north 7 11,0,0; toggle up 11,1,1; lamp #12abef 11,2,2; bell 11,3,3 "Supper; now"', {}, plenty());
+  const words = blocks.describe(yard, RULES, 1e6), again = blocks.newYard();
+  for (const part of words.match(/(?:"[^"]*"|[^;"])+/g)!) assert.deepEqual(blocks.build(again, RULES, part, {}, plenty()).problems, []);
+  assert.deepEqual(again.blocks, yard.blocks);
+  assert.match(blocks.describe(yard, RULES, 200), /and \d+ more pieces$/);
+});
+
+test("logic parts follow their truth tables", () => {
+  const tables: Record<string, (a: boolean, b: boolean) => boolean> = { and: (a, b) => a && b, or: (a, b) => a || b, not: (a, b) => !a && !b, xor: (a, b) => a !== b };
+  for (const [gate, expected] of Object.entries(tables)) for (const a of [false, true]) for (const b of [false, true]) {
+    const c = circuit(`switch 0,0,1; wire 1,0,1; switch 2,0,0; ${gate} east 2,0,1; wire 3,0,1 5,0,1; lamp 6,0,1`);
+    c.set("0,0,1", a); c.set("2,0,0", b);
+    c.run();
+    assert.equal(c.settled("6,0,1"), expected(a, b), `${gate} ${a} ${b}`);
+  }
+});
+
+test("two different wires cross without mixing, and three switches add up", () => {
+  const x = circuit("generator 0,0,0; wire 1,0,0 3,0,0; redwire 1,0,1 3,0,1; lamp 4,0,0; lamp 4,0,1");
+  x.run();
+  assert.deepEqual([x.settled("4,0,0"), x.settled("4,0,1")], [true, false]);
+  const design = `switch 0,0,0; switch 0,0,4; switch 4,0,6;
+    wire 1,0,0 1,0,2; redwire 1,0,4 3,0,4; redwire 2,0,3 2,0,3; xor east 2,0,2; bluewire 3,0,2 4,0,2; xor east 5,0,2;
+    bluewire 4,0,3 4,0,3; wire 5,0,6 5,0,3; lamp 6,0,2`;
+  for (let i = 0; i < 8; i++) {
+    const c = circuit(design), bits = [i & 1, (i >> 1) & 1, (i >> 2) & 1].map(Boolean);
+    ["0,0,0", "0,0,4", "4,0,6"].forEach((at, k) => c.set(at, bits[k]!));
+    c.run();
+    assert.equal(c.settled("6,0,2"), bits.filter(Boolean).length % 2 === 1, `sum of ${bits}`);
+  }
+});
+
+test("circuits keep time, wait and remember between turns", () => {
+  const clock = circuit("not east 1,0,0; wire 2,0,0 2,0,1; wire 0,0,1 2,0,1; wire 0,0,0; lamp 3,0,0");
+  clock.run();
+  assert.match(clock.seen("3,0,0"), /^(01)+$/);
+  const wait = circuit("generator 0,0,0; delay east 6 1,0,0; lamp 2,0,0");
+  wait.run();
+  assert.equal(wait.seen("2,0,0"), "000000" + "1".repeat(14));
+  const flip = circuit("button 0,0,0; toggle east 1,0,0; lamp 2,0,0");
+  flip.run();
+  assert.equal(flip.settled("2,0,0"), false);
+  for (const expected of [true, true, false]) {
+    if (expected !== flip.settled("2,0,0")) flip.set("0,0,0", true);
+    flip.run();
+    assert.equal(flip.settled("2,0,0"), expected);
+  }
+  const night = circuit("daylight 0,0,0; not east 1,0,0; lamp 2,0,0");
+  night.run({ hour: 12, present: 0 });
+  assert.equal(night.settled("2,0,0"), false);
+  night.run({ hour: 21, present: 0 });
+  assert.equal(night.settled("2,0,0"), true);
+});
+
+test("explanations say why something has no power", () => {
+  const c = circuit("lamp 0,0,0; wire 5,0,0 7,0,0; lamp 8,0,0; switch 0,0,5; door 1,0,5; not up 9,0,9");
+  c.run();
+  const text = blocks.explain(c.yard, RULES).join("\n");
+  assert.match(text, /lamp at 0,0,0: off: touches no wire/);
+  assert.match(text, /lamp at 8,0,0: off: its wire \(3 long, from 5,0,0 to 7,0,0\) is not connected/);
+  assert.match(text, /door at 1,0,5: off: it is fed only by the switch at 0,0,5, which is off/);
+  assert.match(text, /not at 9,0,9: facing up: no inputs; output on for 19 of 20 ticks, but nothing in front/);
+});
+
+test("machines feed the village without creating goods, and bells reach everyone once", async () => {
+  const { village, store } = setup();
+  const [a, b] = village.state.villagers as [any, any];
+  a.place = "harbour"; a.inventory = { stone: 6, wood: 3 };
+  await village.act(a, move({ action: "place_blocks", target: "Fish machine", text: 'generator 0,0,0; harvester 1,0,0; chest 2,0,0; bell 0,1,0 "Fish!"; heater 0,0,1' }));
+  const yard = village.yard("harbour")!;
+  assert.match(a.recent.map((r: any) => r.text).join(), /Not enough material for 1 heater/);
+  assert.equal(yard.works[0]!.name, "Fish machine");
+  const before = village.state.stock.fish!;
+  for (let i = 0; i < 30; i++) village.endRound();
+  assert.equal(yard.store.fish, Math.min(before, RULES.chestHolds));
+  assert.equal(yard.store.fish! + village.state.stock.fish!, before);
+  await village.act(b, move({}));
+  assert.equal(b.recent.filter((r: any) => /bell at the Harbour rang: "Fish!"/.test(r.text)).length, 1);
+
+  b.place = "harbour";
+  await village.act(b, move({ action: "take_from_chest", target: "fish", text: "5 fish" }));
+  assert.equal(b.inventory.fish, 5);
+  await village.act(b, move({ action: "put_in_chest", target: "fish", text: "2" }));
+  assert.deepEqual([b.inventory.fish, yard.store.fish], [3, before - 3]);
+  await village.act(b, move({ action: "place_blocks", text: "remove 0,0,0 11,9,11" }));
+  assert.deepEqual(Object.values(yard.blocks).map((x) => x.k), ["chest"]);
+  assert.match(b.recent.at(-1).text, /still holds things/);
+  assert.match(store.events(20).find((e) => e.kind === "blocks" && e.actor === b.id)!.text, /removed 1 generator/);
+  assert.match(turnPrompt(village, b, []), /In the yard here: chest 2,0,0[^]*chests here hold: \d+ fish/);
+});
+
+test("everything the island offers has a use, and nothing needs what it does not offer", () => {
+  const { island } = loadConfig(ROOT, true);
+  const offered = Object.keys(island.resources), gathered = island.places.map((p) => p.resource);
+  const recipes = { buildings: Object.values(island.buildings), blocks: Object.values(island.blocks.kinds) };
+  for (const r of offered) {
+    assert.ok(gathered.includes(r), `${r} can be gathered somewhere`);
+    for (const [way, list] of Object.entries(recipes)) assert.ok(island.resources[r]!.food || list.some((x) => x.needs[r]), `${r} is eaten or used for ${way}`);
+  }
+  for (const x of Object.values(recipes).flat()) for (const m of Object.keys(x.needs)) assert.ok(offered.includes(m), `${m} exists`);
+});
+
+test("a design written where the name belongs is still built", async () => {
+  const { village } = setup();
+  const a = village.state.villagers[0]!;
+  a.inventory = { wood: 1 };
+  await village.act(a, move({ action: "place_blocks", target: "wood 0,0,0 2,0,0", text: "a floor" }));
+  assert.equal(Object.keys(village.yard("square")!.blocks).length, 3);
+  assert.equal(village.yard("square")!.works[0]!.name, "Wren's work");
+});
+
+test("each world says what its villagers can build, and a copy can change it", async () => {
+  const { dir, config, worlds } = worldsIn();
+  const a = worlds.create("Old ways", config.villagers, "buildings"), b = worlds.create("Blocks", config.villagers, "blocks");
+  for (const w of [a, b]) { const v = w.sim.village.villager("wren"); v.inventory = { wood: 9, stone: 3 }; }
+  const can = (w: typeof a) => w.sim.village.options(w.sim.village.villager("wren")).map((o) => o.action).filter((x) => ["build", "place_blocks"].includes(x));
+  assert.deepEqual([can(a), can(b)], [["build"], ["place_blocks"]]);
+  assert.equal(a.sim.village.hasBlocks, false);
+  assert.throws(() => worlds.create("Bad", config.villagers, "castles"), Refused);
+  await a.sim.step();
+  const c = await worlds.copy(a.id, "New ways", {}, "both");
+  assert.deepEqual([c.config.building, a.config.building], ["both", "buildings"]);
+  assert.match(c.store.events(1)[0]!.text, /ready-made buildings and blocks/);
+  delete a.meta.building;
+  a.store.set("meta", a.meta);
+  worlds.close();
+  const again = worldsIn(dir).worlds;
+  assert.equal(again.get(a.id)!.config.building, "buildings");
+  again.close();
 });
 
 test("a custom needs more than half the village, and each villager counts once", async () => {

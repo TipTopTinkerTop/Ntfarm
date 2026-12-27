@@ -2,6 +2,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+import type { BlockRules } from "./blocks.ts";
+
+/** What villagers can build from now on: ready-made buildings, their own designs in blocks, or both. */
+export type Building = "buildings" | "blocks" | "both";
+export const BUILDING: Building[] = ["buildings", "blocks", "both"];
 export type Effort = "low" | "medium" | "high";
 export interface ProviderConfig {
   type: "anthropic" | "openai-compatible" | "gemini" | "scripted";
@@ -47,6 +52,8 @@ export interface Config {
   /** The line-up suggested for a new world. A running world has its own. */
   villagers: VillagerConfig[];
   outside: OutsideConfig;
+  /** Suggested for a new world. A running world has its own. */
+  building: Building;
 }
 export interface Place { id: string; name: string; x: number; z: number; about: string; resource?: string; has?: string[] }
 export interface Recipe { shape: string; needs: Record<string, number>; about: string; restBonus?: number; regrow?: Record<string, number> }
@@ -58,6 +65,7 @@ export interface Island {
   hungerPerTurn: number;
   carryLimit: number;
   buildings: Record<string, Recipe>;
+  blocks: BlockRules;
 }
 
 function readJson<T>(path: string): T {
@@ -99,6 +107,7 @@ export function validateConfig(c: Config): Config {
   const need = (ok: boolean, message: string) => { if (!ok) problems.push(message); };
   need(c.pace?.turnSeconds >= 1, "pace.turnSeconds must be at least 1");
   need(Number.isInteger(c.pace?.roundsPerDay) && c.pace.roundsPerDay >= 2, "pace.roundsPerDay must be a whole number of 2 or more");
+  need(BUILDING.includes(c.building ??= "both"), `building must be one of ${BUILDING.join(", ")}`);
   need(c.budget?.dailyUsd >= 0 && c.budget?.dailyTokens >= 0, "budget.dailyUsd and budget.dailyTokens must be 0 (no limit) or more");
   problems.push(...villagerProblems(c.villagers ?? [], c.providers ?? {}));
   for (const m of c.models ?? []) need(!!c.providers?.[m.provider] && !!m.model, `models: "${m.model}" needs a model name and a known provider`);

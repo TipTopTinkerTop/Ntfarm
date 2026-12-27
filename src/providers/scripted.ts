@@ -1,6 +1,14 @@
 import type { Village } from "../world.ts";
 import type { Think } from "./types.ts";
 
+/** Small designs for the demo, placed at a corner of the yard. */
+const DESIGNS: { name: string; at: (x: number, z: number) => string }[] = [
+  { name: "Night light", at: (x, z) => `stone ${x},0,${z} ${x + 2},0,${z}; daylight ${x},1,${z}; not east ${x + 1},1,${z}; lamp ${x + 2},1,${z}` },
+  { name: "Little house", at: (x, z) => `wood ${x},0,${z} ${x + 4},0,${z + 4}; wood walls ${x},1,${z} ${x + 4},3,${z + 4}; remove ${x + 2},1,${z + 4} ${x + 2},2,${z + 4}; brick ${x},4,${z} ${x + 4},4,${z + 4}; brick ${x + 1},5,${z + 1} ${x + 3},5,${z + 3}; glass ${x},2,${z + 2}; glass ${x + 4},2,${z + 2}` },
+  { name: "Harvest machine", at: (x, z) => `daylight ${x},0,${z}; wire ${x + 1},0,${z}; harvester ${x + 2},0,${z}; chest ${x + 3},0,${z}` },
+  { name: "Heartbeat", at: (x, z) => `not east ${x},0,${z}; wire ${x + 1},0,${z} ${x + 1},0,${z + 1}; delay west 4 ${x},0,${z + 1}; wire ${x - 1},0,${z} ${x - 1},0,${z + 1}; lamp red ${x + 1},1,${z}` },
+];
+
 /**
  * Stand-in villagers for demo mode and tests. No AI is involved: they pick
  * from what is possible right now, at random, with stock phrases.
@@ -30,7 +38,7 @@ export function scripted(village: Village, id: string, random: () => number = Ma
     else if (hungry && foodHere && can("gather")) o = can("gather")!;
     else if (v.energy < 20 || (hungry && !can("go"))) o = can("rest")!;
     else if (hungry) o = { action: "go", hint: "", targets: village.island.places.filter((p) => village.island.resources[p.resource ?? ""]?.food).map((p) => p.name) };
-    else if (random() < 0.8) o = (random() < 0.7 ? can("answer_bottle", "build", "publish") : undefined) ?? (random() < 0.5 ? can("gather") : undefined) ?? can("go")!;
+    else if (random() < 0.8) o = (random() < 0.7 ? can(random() < 0.5 ? "place_blocks" : "build", "answer_bottle", "build", "publish") : undefined) ?? (random() < 0.5 ? can("gather") : undefined) ?? can("go")!;
     const texts: Record<string, string> = {
       build: pick(["The Long Table", "Lantern House", "First Light", "The Meeting Stone"]),
       answer_bottle: "Your bottle arrived with the morning tide. It is calm here today. Tell us what the sea looks like where you are.",
@@ -40,11 +48,13 @@ export function scripted(village: Village, id: string, random: () => number = Ma
       look_up: "Tide",
       give: v.inventory.wood ? "wood" : Object.keys(v.inventory)[0] ?? "",
     };
+    const design = pick(DESIGNS), corner = () => 1 + 6 * Math.floor(random() * 2);
+    texts.place_blocks = design.at(corner(), corner());
     return result({
       thought: `I could ${o.action.replace("_", " ")}${o.targets.length ? "" : " now"}.`,
       say: random() < 0.5 ? pick(["Good to see you here.", "Did you hear the radio last night?", "I have been thinking about what we should build next.", "The tide is turning."]) : "",
       action: o.action,
-      target: o.action === "publish" ? pick(["Island Notes", "The Tide Table"]) : o.targets.length ? pick(o.targets) : "",
+      target: o.action === "place_blocks" ? design.name : o.action === "publish" ? pick(["Island Notes", "The Tide Table"]) : o.targets.length ? pick(o.targets) : "",
       text: texts[o.action] ?? "",
     });
   };

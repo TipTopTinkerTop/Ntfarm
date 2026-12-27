@@ -135,6 +135,7 @@ export class Simulation {
         this.onMessage({ type: "thinking", id: v.id });
         try {
           await (night ? this.reflect(v) : this.turn(v));
+          if (night) this.village.runYards();
           this.problems.delete(v.id);
         } catch (e) {
           if (e instanceof Declined) this.village.remember(v, "My mind went quiet for a while.");
