@@ -13,7 +13,7 @@ const WORDS = {
 export function createPlay({ scene, island, state, redraw, showTab }) {
   let mine = null, on = false, busy = false; // busy while the server carries something out
   let at = null, step = null, way = [], arrived = null, outbox = [], sending = null, idleSince = 0, asked = 0;
-  let tool = "hand", block = { k: "wood", c: "white", d: "east", n: 5, s: "" }, partner = null;
+  let answered = null, tool = "hand", block = { k: "wood", c: "white", d: "east", n: 5, s: "" }, partner = null;
   const held = new Set();
 
   // Talking to the server
@@ -192,8 +192,9 @@ export function createPlay({ scene, island, state, redraw, showTab }) {
     try {
       await flush();
       const near = to && at && Math.hypot(to.at[0] - at[0], to.at[2] - at[2]) <= island.hearing;
+      answered = null;
       const r = await api("play/say", { text: words, ...(near ? { to: partner } : {}) });
-      if (r.to) { partner = r.to; drawTalk(); say(`${nameOf(r.to)} is thinking about an answer…`); } else if (r.note) say(r.note);
+      if (r.to) { partner = r.to; drawTalk(); if (answered !== r.to) say(`${nameOf(r.to)} is thinking about an answer…`); } else if (r.note) say(r.note);
       void look();
     } catch (x) { $("play-words").value = words; say(x.message); }
   });
@@ -324,7 +325,7 @@ export function createPlay({ scene, island, state, redraw, showTab }) {
   return {
     view, talkTo,
     /** Someone said something: the answer is here. */
-    heard(id) { if (on && id === partner) say(""); },
+    heard(id) { answered = id; if (on && id === partner) say(""); },
     get on() { return on; },
     async enter(name, color) { begin(await api("play/enter", { name, color })); },
     async leave() { await flush(); await api("play/leave", {}); ended(); },
