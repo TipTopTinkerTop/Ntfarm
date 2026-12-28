@@ -26,7 +26,7 @@ export async function getJson(url: string, headers: Record<string, string>, time
   return res.json();
 }
 
-/** The model chose not to answer. Not a fault: the villager just passes the turn. */
+/** The model chose not to answer. Not a fault: the villager carries on. */
 export class Declined extends Error {}
 
 /** Error replies are usually JSON with the useful sentence inside. */

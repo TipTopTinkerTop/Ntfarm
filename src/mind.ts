@@ -6,19 +6,38 @@ import * as gear from "./gear.ts";
 import { treeName, survey } from "./ground.ts";
 import * as homes from "./homes.ts";
 import { clean } from "./text.ts";
-import { clamp, listItems, type Mind, type Move, type Village, type Villager } from "./world.ts";
+import { clamp, GUARDS, listItems, type Guard, type Mind, type News, type Step, type Village, type Villager } from "./world.ts";
 
 const str = (description: string) => ({ type: "string", description });
 const strings = (description: string) => ({ type: "array", items: { type: "string" }, description });
 const object = (properties: Record<string, unknown>) => ({ type: "object", properties, required: Object.keys(properties), additionalProperties: false });
 
-/** One turn. Only the actions that exist in this world can be chosen. */
-export const turnSchema = (village: Village) => object({
+const GUARD = { type: "string", enum: GUARDS, description: "What your body does at once if a creature comes at you: run for shelter, fight, or flee. You can think again right after." };
+const stepsOf = (village: Village) => ({
+  type: "array", description: `What you will do, in order, at most ${rules(village).steps} steps.`,
+  items: object({
+    action: { type: "string", enum: village.actions, description: "One of the things you can do." },
+    target: str("What or whom it is about, or an empty string."),
+    text: str("The words it needs (what you say, a letter, reply, article, custom, name, topic, amount or block design), or an empty string."),
+  }),
+});
+const rules = (village: Village) => village.island.planning[village.config.planning];
+/** A plan. Only the actions that exist in this world can be chosen. */
+export const planSchema = (village: Village) => object({
   thought: str("Your private thinking, one or two sentences. Nobody in the village hears it."),
-  say: str("What you say aloud to whoever is near you. Empty string to stay silent."),
-  action: { type: "string", enum: village.actions, description: "One action from the list of what you can do right now." },
-  target: str("The action's target exactly as listed, or an empty string."),
-  text: str("The words the action needs (letter, reply, article, custom, name, topic, block design), or an empty string."),
+  say: str("What you say aloud right now to whoever is near you. Empty string to stay silent."),
+  goal: str("What this plan is for, in a few words."),
+  steps: stepsOf(village),
+  ...(village.config.danger ? { if_attacked: GUARD } : {}),
+});
+/** What someone thinks when something happens in the middle of a plan. */
+export const reactionSchema = (village: Village) => object({
+  thought: str("Your private thinking, one sentence. Nobody hears it."),
+  say: str("What you say aloud right now, one to three sentences. Empty string to stay silent."),
+  keep_plan: { type: "boolean", description: "True to go on with the plan you have. False to follow the new steps instead." },
+  goal: str("What the new plan is for, or an empty string if you keep the old one."),
+  steps: { ...stepsOf(village), description: `The new plan from now on, at most ${rules(village).steps} steps. An empty list if you keep the old one.` },
+  ...(village.config.danger ? { if_attacked: GUARD } : {}),
 });
 export const REFLECTION_SCHEMA = object({
   mood: str("One to three words."),
@@ -33,21 +52,60 @@ export const REFLECTION_SCHEMA = object({
   diary: str("Today's diary entry, two to five sentences."),
 });
 
+/** What each action means, for plans that go beyond what is possible where someone stands. */
+const ACTS: Record<string, string> = {
+  go: "walk to a place, a building or a person",
+  talk: "walk up to someone and say something; target = who, text = your words",
+  gather: "find the nearest wood, stone, clay, iron, fruit or fish and work; target = what",
+  eat: "eat something you carry; target = what",
+  cook: "cook raw food at a stove or fire; target = the meal",
+  rest: "rest, or sleep in a bed; in the evening you sleep until morning",
+  give: "give things away; target = who, text = what and how many",
+  craft: "make a tool or something else to use; target = what",
+  claim_home: "make a building with a free bed your home; target = its name",
+  build: "start a ready-made building, or add what you carry to an unfinished one; target = the type or its name, text = the name you give a new one",
+  place_blocks: "build your own design, or change one; target = its name, text = the design",
+  use_switch: 'flip a switch or press a button; target = "switch 0,0,0 of Name"',
+  take_from_chest: "take things from a chest; target = what, text = how many",
+  put_in_chest: "put things in a chest; target = what, text = how many",
+  write_letter: "send a private letter; target = who, text = the letter",
+  propose_custom: "propose a custom for the whole village; text = the custom",
+  support_custom: "support a proposed custom; target = its number",
+  oppose_custom: "oppose a proposed custom; target = its number",
+  answer_bottle: "answer a bottle on the beach; target = its number, text = your reply",
+  publish: "print an article in the village paper, once a day; target = headline, text = article",
+  read_news: "hear the real news on the radio",
+  look_up: "look something up on the radio; text = the topic",
+  check_weather: "hear the real weather on the radio",
+  read_page: "read more about something the radio told you; target = its number",
+  attack: "strike a creature or someone here; target = whom",
+  shelter: "go into the nearest closed room and stay there",
+  heal: "put a bandage on yourself or someone; target = who",
+  pick_up: "pick up something that lies on the ground; target = what",
+  raise_child: "ask another adult to raise a child with you, or agree if they asked; target = who, text = the child's name",
+  wait: "do nothing in particular; text = for how many minutes",
+};
+
 /** Every villager gets the same words, whatever model they run on, so differences come from the model. */
 export function systemPrompt(village: Village, v: Villager): string {
   const { island, config } = village;
   return `You are ${v.name}, one of ${village.state.villagers.length} villagers on an island called ${config.villageName}. Each of you is an AI language model living out a life here, and nobody has told you which model anyone is. There is no assignment and no score. What you value, how you treat the others and what this village becomes are up to all of you.
 
 How life works
-- A day has ${config.pace.roundsPerDay} turns${config.danger ? ", and the night a few more" : ""}. Each turn you may say something aloud and do one thing.
+- Everyone lives at the same time, and everything takes time: walking, working, talking, sleeping. The day begins at ${clock(island.hours.from)} and it gets dark at ${clock(island.hours.to)}.
+- ${config.planning === "day" ? "Each morning you plan your day" : "You plan a few steps at a time"}, and your body carries the plan out by itself, one step after the other. If something happens, such as someone talking to you or a step that does not work out, you may think again and change the plan. When it is done you make a new one.
 - Only people near you hear you. Letters reach anyone, anywhere.
 - The island is made of blocks. You choose what to do, and your body does the walking and the work. Trees you cut down are gone until new ones grow, and digging leaves holes.
 - You can gather wood, stone, clay, iron, fruit and fish wherever they are, not only at the named places. You carry at most ${island.carryLimit} things.
-- Work costs energy; resting restores it. Fullness falls over time; eating restores it. With too little energy you cannot work, and at zero fullness the only work you can manage is gathering food. ${config.danger ? "Hunger does not kill, but without food you do not heal." : "Nobody dies."}
+- Work costs energy; resting restores it. Fullness falls over time; eating restores it. When you are too tired for the next step of work, your body rests first by itself. At zero fullness the only work you can manage is gathering food. ${config.danger ? "Hunger does not kill, but without food you do not heal." : "Nobody dies."}
 ${config.building === "blocks" ? "" : `- Ready-made buildings: ${Object.entries(island.buildings).map(([k, b]) => `${k} (${listItems(b.needs)}; ${b.about})`).join(", ")}. They go up on free ground near where you stand.
 `}${gear.guide(village)}
 - A custom is adopted when more than half the village supports it.
-- Each night you look back on the day and decide what to carry with you.
+- When you go to bed you look back on the day and decide what to carry with you.
+
+What a plan can hold
+${village.actions.map((x) => `- ${x}: ${ACTS[x]}`).join("\n")}
+You walk to where a step can be done by yourself, so "go" is only for being somewhere. Think of what a step needs: things have to be gathered before they can be used.
 
 ${homes.guide(village)}${village.hasBlocks ? `\n\n${guide(island.blocks)}` : ""}${config.danger ? `\n\n${danger.guide(village)}\n\n${family.guide(village)}` : ""}
 
@@ -97,7 +155,7 @@ function buildsText(village: Village, v: Villager): string {
     const design = describe(b, island.blocks, room), parts = explain(b, island.blocks);
     room -= design.length;
     lines.push(`  Its blocks: ${design}`);
-    if (parts.length) lines.push(`  What its electric parts did in the last turn: ${parts.join(". ")}`);
+    if (parts.length) lines.push(`  What its electric parts did lately: ${parts.join(". ")}`);
   }
   const far = state.builds.filter((b) => !b.landmark && !here.includes(b)).sort((a, b) => Number(b.id === v.home) - Number(a.id === v.home) || boxGap(a, v.x, v.z) - boxGap(b, v.x, v.z)).slice(0, 12);
   const inHand = listItems(v.blocks ?? {});
@@ -109,7 +167,8 @@ ${bullets(far.map((b) => `${b.type ? `${b.type} ` : ""}"${b.name}" ${village.whe
 
 const recentText = (v: Villager) => bullets(v.recent.map((r) => `Day ${r.day}, ${clock(r.hour)}: ${r.text}`), "Nothing yet. You have just arrived.");
 
-export function turnPrompt(village: Village, v: Villager, bottles: { id: number; sender: string; text: string }[]): string {
+/** Everything someone knows and sees. */
+function situation(village: Village, v: Villager, bottles: Bottles): string {
   const s = village.state, { config } = village;
   const here = village.place(v.place);
   const present = village.near(v).filter((o) => o !== v).map((o) => (o.human ? `${o.name} (a real person from outside, visiting)` : o.name)), room = roomAt(village, v), found = survey(village, v);
@@ -136,35 +195,40 @@ With you: ${present.join(", ") || "nobody"}.
 Fullness ${v.fullness}/100, energy ${Math.round(v.energy)}/100. You carry: ${listItems(v.inventory) || "nothing"}. ${v.home === undefined ? "You have no home." : `Your home is "${homes.homeOf(village, v)?.name}".`}${config.danger ? `\n${danger.senses(village, v)}` : ""}${v.parents ? `\nYour parents: ${v.parents.map((p) => village.nameOf(p)).join(" and ")}.` : ""}
 
 What you can do right now:
-${village.options(v).map((o) => `- ${o.action}: ${o.hint}${o.targets.length ? ` [targets: ${o.targets.join(" | ")}]` : ""}`).join("\n")}
+${village.options(v).map((o) => `- ${o.action}: ${o.hint}${o.targets.length ? ` [targets: ${o.targets.join(" | ")}]` : ""}`).join("\n")}`;
+}
+type Bottles = { id: number; sender: string; text: string }[];
+const stepText = (s: Step) => `${s.action.replaceAll("_", " ")}${s.target ? ` ${s.target}` : ""}`;
+const left = (village: Village) => { const h = (village.nightfall - village.minute) / 60; return h >= 1.5 ? `It gets dark in ${Math.round(h)} hours.` : h > 0 ? "It gets dark soon." : "It is dark."; };
 
-What do you think, say and do?`;
+export function planPrompt(village: Village, v: Villager, bottles: Bottles): string {
+  const { steps } = rules(village), day = village.config.planning === "day";
+  return `${situation(village, v, bottles)}
+
+${left(village)} Make your plan ${day ? "for the rest of the day" : "for the next while"}: up to ${steps} steps${day ? ", ending with where you will be when it gets dark" : ""}. Steps may happen elsewhere and use what earlier steps gave you. A step of work usually takes about an hour with the walk.
+What do you think, say and plan?`;
+}
+/** Something happened, so they may answer and change their plan. */
+export function reactionPrompt(village: Village, v: Villager, bottles: Bottles, news: News[]): string {
+  const p = v.plan, rest = p?.steps.slice(p.done) ?? [];
+  const told = news.map((n) => (n.kind === "guest" ? `${n.from!.name}, a real person from outside who is visiting the island, stands near you and says to you: ${JSON.stringify(n.text)}` : n.text));
+  return `${situation(village, v, bottles)}
+
+Your plan: ${rest.length ? `${p!.goal ? `${p!.goal}. ` : ""}Still to do: ${rest.map(stepText).join("; ")}.` : "none right now."}
+${left(village)}
+
+Just now: ${told.join("\n")}
+
+What do you think and say? You can go on with your plan, or make a new one of up to ${rules(village).steps} steps.`;
 }
 
-export function reflectionPrompt(village: Village, v: Villager): string {
+export function reflectionPrompt(village: Village, v: Villager, day = village.state.day): string {
   return `${mindText(village, v)}
 
 What happened recently, oldest first:
 ${recentText(v)}
 
-Night has fallen on day ${village.state.day}. Look back honestly. Has anything changed who you are, what you believe, what you want, or how you see ${village.everyone.filter((o) => o.id !== v.id && (!o.human || !o.out)).map((o) => o.name).join(", ")}? Write down who you are now. This replaces what you had before, so repeat whatever you want to keep.`;
-}
-
-export const REPLY_SCHEMA = object({
-  thought: str("Your private thinking, one sentence. Nobody hears it."),
-  say: str("What you answer aloud, one to three sentences. Empty string to stay silent."),
-});
-/** Someone is talking to them right now, so they answer without waiting for their turn. */
-export function replyPrompt(village: Village, v: Villager, from: Villager, said: string): string {
-  return `${mindText(village, v)}
-
-What happened recently, oldest first:
-${recentText(v)}
-
-Now: day ${village.state.day}, ${clock(village.hour)}. You are ${village.whereIs(v)}. You carry: ${listItems(v.inventory) || "nothing"}.
-${from.name}, a real person from outside who is visiting the island, stands near you and says to you: ${JSON.stringify(said)}
-
-What do you answer? You can only talk now. What you want to do about it has to wait for your next turn.`;
+Day ${day} is over, and you lie down to sleep. Look back honestly. Has anything changed who you are, what you believe, what you want, or how you see ${village.everyone.filter((o) => o.id !== v.id && (!o.human || !o.out)).map((o) => o.name).join(", ")}? Write down who you are now. This replaces what you had before, so repeat whatever you want to keep.`;
 }
 
 /** Finds the JSON object in an answer, tolerating the wrapping that small models add. */
@@ -177,14 +241,16 @@ export function parseObject(text: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-export function parseMove(text: string): Move {
-  const o = parseObject(text);
-  return { thought: clean(o.thought, 600), say: clean(o.say, 400), action: String(o.action ?? "wait"), target: String(o.target ?? ""), text: Array.isArray(o.text) ? o.text.join("; ") : String(o.text ?? "") };
-}
-
-export function parseReply(text: string): { thought: string; say: string } {
-  const o = parseObject(text);
-  return { thought: clean(o.thought, 600), say: clean(o.say, 400) };
+export interface Thought { thought: string; say: string; goal: string; keep: boolean; steps: Step[]; guard: Guard | null }
+/** Reads a plan or a reaction. Steps nobody could take are left out; a single step without a list also counts. */
+export function parsePlan(text: string, village: Village): Thought {
+  const o = parseObject(text), known = new Set(village.actions);
+  const list = Array.isArray(o.steps) ? o.steps : Array.isArray(o.plan) ? o.plan : o.action ? [o] : [];
+  const steps = (list as any[]).filter((s) => s && typeof s === "object").map((s): Step => ({
+    action: String(s.action ?? "").trim().toLowerCase().replace(/\s+/g, "_"), target: typeof s.target === "string" || typeof s.target === "number" ? String(s.target) : "", text: Array.isArray(s.text) ? s.text.join("; ") : String(s.text ?? ""),
+  })).filter((s) => known.has(s.action));
+  const guard = String(o.if_attacked ?? "").toLowerCase() as Guard;
+  return { thought: clean(o.thought, 600), say: clean(o.say, 400), goal: clean(o.goal, 160), keep: o.keep_plan === true || o.keep_plan === "true", steps, guard: GUARDS.includes(guard) ? guard : null };
 }
 
 export function parseReflection(text: string, village: Village, v: Villager): Mind {

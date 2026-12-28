@@ -190,24 +190,24 @@ export class Land {
   }
   cellsOf(f) { return plantCells(f, f.id in this.changes.picked); }
   grow(f) { for (const [x, y, z, id] of this.cellsOf(f)) if (this.get(x, y, z) === ID.AIR && !this.siteAt.has(x + this.S * z)) this.set(x, y, z, id); }
-  fell(f) {
-    for (const [x, y, z, id] of this.cellsOf(f)) if (this.get(x, y, z) === id) this.set(x, y, z, ID.AIR);
-    // Branches that touched belong to the neighbour now.
-    for (const g of this.plants) if (g !== f && !(g.id in this.changes.gone) && Math.abs(g.x - f.x) < 7 && Math.abs(g.z - f.z) < 7) this.grow(g);
-  }
-  /** Fruit appears or disappears; the leaves stay. */
-  repaint(f, change) {
-    const before = this.cellsOf(f);
-    change();
-    this.cellsOf(f).forEach(([x, y, z, id], i) => { if (this.get(x, y, z) === before[i][3]) this.set(x, y, z, id); });
+  /** Draws a plant and whatever it touches anew. Where branches meet, the first plant on the list has them, so the island looks the same no matter in which order things happened. */
+  redraw(f, cells) {
+    const { S } = this, near = [], has = new Map();
+    for (let x = f.x - 6; x <= f.x + 6; x++) for (let z = f.z - 6; z <= f.z + 6; z++) { const g = this.inside(x, z) && this.plantAt.get(x + S * z); if (g && !(g.id in this.changes.gone)) near.push(g); }
+    for (const g of near.sort((p, q) => p.id - q.id)) for (const [x, y, z, id] of this.cellsOf(g)) { const i = this.index(x, y, z); if (!has.has(i)) has.set(i, id); }
+    for (const [x, y, z] of cells) {
+      const i = this.index(x, y, z), id = has.get(i) ?? ID.AIR;
+      if (this.inside(x, z) && this.base[i] === ID.AIR && !this.siteAt.has(x + S * z) && this.cells[i] !== id) this.set(x, y, z, id);
+    }
   }
   /** Carries out one change: ["gone" or "pick", plant, day], ["back" or "ripe", plant], ["dig", "x,y,z", day] or ["fill", "x,y,z"]. */
   apply([what, on, day]) {
     const { gone, picked, dug } = this.changes;
-    if (what === "gone") { const had = on in gone; gone[on] = day; if (!had) this.fell(this.plants[on]); }
-    else if (what === "back") { delete gone[on]; this.grow(this.plants[on]); }
-    else if (what === "pick") this.repaint(this.plants[on], () => { picked[on] = day; });
-    else if (what === "ripe") this.repaint(this.plants[on], () => { delete picked[on]; });
+    if (what === "gone" || what === "back" || what === "pick" || what === "ripe") {
+      const f = this.plants[on], cells = this.cellsOf(f);
+      if (what === "gone") gone[on] = day; else if (what === "back") delete gone[on]; else if (what === "pick") picked[on] = day; else delete picked[on];
+      this.redraw(f, cells);
+    }
     else if (what === "dig") { dug[on] = day; this.set(...spot(on), ID.AIR); }
     else { delete dug[on]; const [x, y, z] = spot(on); this.set(x, y, z, this.base[this.index(x, y, z)]); }
   }

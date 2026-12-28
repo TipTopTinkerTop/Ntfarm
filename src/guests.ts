@@ -25,7 +25,7 @@ export function enter(village: Village, visitor: string, wanted: unknown, color:
     const [x, y, z] = village.freeSpot(village.island.places[0]!);
     v = {
       id, name, color: "#f2c14e", provider: "", model: "", human: true, out: true, x, y, z, place: village.nearest({ x, z }).id,
-      fullness: 80, energy: 100, health: 100, inventory: {}, links: [], recent: [], stats: {},
+      fullness: 80, energy: 100, health: 100, free: s.time, inventory: {}, links: [], recent: [], stats: {},
       mind: { mood: "", identity: "", beliefs: [], goals: [], relationships: {}, memories: [], diary: "" },
     };
     s.guests.push(v);

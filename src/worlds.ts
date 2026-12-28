@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { BUILDING, knownModel, missingCredential, villagerId, villagerProblems, type Building, type Config, type Island, type VillagerConfig } from "./config.ts";
+import { BUILDING, knownModel, PLANNING, type Planning, missingCredential, villagerId, villagerProblems, type Building, type Config, type Island, type VillagerConfig } from "./config.ts";
 import { Ledger, Store } from "./db.ts";
 import type { Outside } from "./outside.ts";
 import { listModels, tryModel, Unreachable } from "./providers/index.ts";
@@ -21,8 +21,9 @@ export interface WorldMeta {
   building?: Building;
   danger?: boolean;
   fighting?: boolean;
+  planning?: Planning;
 }
-export interface WorldRules { building: Building; danger: boolean; fighting: boolean }
+export interface WorldRules { building: Building; danger: boolean; fighting: boolean; planning: Planning }
 export interface World { id: string; meta: WorldMeta; config: Config; store: Store; sim: Simulation }
 /** A save from the first, smaller island. It is kept, but can not be opened any more. */
 export interface OldWorld { id: string; meta: WorldMeta; day: number; played: number }
@@ -31,6 +32,7 @@ export type ModelChoice = Pick<VillagerConfig, "provider" | "model" | "price">;
 /** A mistake the keeper can fix, in words meant for them. */
 export class Refused extends Error {}
 
+const planned = (p: Planning) => (p === "day" ? "From now on the villagers plan a whole day at a time." : "From now on the villagers plan a few steps at a time.");
 const sentence = (s: string) => `${s[0]!.toUpperCase()}${s.slice(1)}.`;
 
 /** All saved worlds. Each is one file; at most one is open, and only the open one runs. */
@@ -106,7 +108,7 @@ export class Worlds {
       const price = knownModel(this.config, v.provider, v.model)?.price ?? v.price;
       return price ? { ...v, price } : v;
     });
-    const config = { ...this.config, villageName: meta.island, villagers, building: meta.building ?? "buildings", danger: meta.danger ?? false, fighting: meta.fighting ?? false };
+    const config = { ...this.config, villageName: meta.island, villagers, building: meta.building ?? "buildings", danger: meta.danger ?? false, fighting: meta.fighting ?? false, planning: meta.planning ?? this.config.planning };
     const sim = new Simulation(config, this.island, store, this.outside, this.ledger);
     sim.onMessage = (m) => this.onMessage(id, m);
     sim.watchers = () => this.watchers(id);
@@ -147,10 +149,11 @@ export class Worlds {
 
   /** Reads the rules chosen for a world; anything left out stays as it was. */
   private rulesFrom(given: Partial<Record<keyof WorldRules, unknown>>, otherwise: WorldRules): WorldRules {
-    const { building = otherwise.building, danger = otherwise.danger, fighting = otherwise.fighting } = given;
+    const { building = otherwise.building, danger = otherwise.danger, fighting = otherwise.fighting, planning = otherwise.planning } = given;
     if (!BUILDING.includes(building as Building)) throw new Refused("Choose what the villagers can build.");
     if (typeof danger !== "boolean" || typeof fighting !== "boolean") throw new Refused("Choose how dangerous the nights are.");
-    return { building: building as Building, danger, fighting: danger && fighting };
+    if (!PLANNING.includes(planning as Planning)) throw new Refused("Choose how far ahead the villagers plan.");
+    return { building: building as Building, danger, fighting: danger && fighting, planning: planning as Planning };
   }
 
   create(name: unknown, villagers: VillagerConfig[], rules: Partial<Record<keyof WorldRules, unknown>> = {}): World {
@@ -181,6 +184,32 @@ export class Worlds {
     this.onMessage(id, { type: "state" });
   }
 
+  /** The same person with another model, and that model's own settings. */
+  private recast({ effort: _e, maxOutputTokens: _m, price: _p, ...person }: VillagerConfig, to: ModelChoice): VillagerConfig { return this.settle({ ...person, provider: to.provider, model: to.model, ...(to.price ? { price: to.price } : {}) }); }
+  /** Gives a villager in a living world another model. They keep who they are, and the story notes when it happened. */
+  setModel(id: string, villager: string, to: ModelChoice) {
+    const w = this.must(id), i = w.meta.villagers.findIndex((v) => villagerId(v.name) === villager), old = w.meta.villagers[i];
+    if (!old || this.isDead(w, old)) throw new Refused("Nobody here has that name.");
+    if (old.provider === to.provider && old.model === to.model) return;
+    const next = this.recast(old, to);
+    this.checkLineup(w.meta.villagers.map((v) => (v === old ? next : v)).filter((v) => !this.isDead(w, v)), [next]);
+    const price = knownModel(this.config, next.provider, next.model)?.price ?? next.price, priced = price ? { ...next, price } : next;
+    w.meta.villagers[i] = next;
+    w.config.villagers = w.config.villagers.map((v) => (villagerId(v.name) === villager ? priced : v));
+    w.store.set("meta", w.meta);
+    w.sim.setModel({ ...priced });
+    w.sim.notice(`${old.name} now runs on ${to.model} instead of ${old.model}. They keep their memories, and do not know.`, { villager, from: old.model, to: to.model });
+  }
+  /** Lets the villagers of a living world plan further ahead, or not so far. */
+  setPlanning(id: string, planning: unknown) {
+    const w = this.must(id), next = this.rulesFrom({ planning }, w.config).planning;
+    if (next === w.config.planning) return;
+    w.meta.planning = w.config.planning = next;
+    w.store.set("meta", w.meta);
+    w.sim.setPlanning(next);
+    w.sim.notice(planned(next));
+  }
+
   /** Saves a copy that can go its own way. Villagers named in `swaps` continue on another model. */
   async copy(id: string, name: unknown, swaps: Record<string, ModelChoice>, rules: Partial<Record<keyof WorldRules, unknown>> = {}): Promise<World> {
     const from = this.must(id);
@@ -189,13 +218,13 @@ export class Worlds {
       const s = Object.hasOwn(swaps, villagerId(v.name)) ? swaps[villagerId(v.name)]! : null;
       if (!s || (s.provider === v.provider && s.model === v.model)) return v;
       changed.push(`${v.name} now runs on ${s.model} instead of ${v.model}.`);
-      const { effort: _e, maxOutputTokens: _m, price: _p, ...person } = v;
-      return this.settle({ ...person, ...s });
+      return this.recast(v, s);
     });
     const newName = this.name(name), before = from.config, now = this.rulesFrom(rules, before);
     if (now.danger !== before.danger) changed.push(now.danger ? "From now on the nights are dangerous." : "From now on the nights are peaceful.");
     if (now.fighting !== before.fighting) changed.push(`From now on villagers ${now.fighting ? "can" : "cannot"} attack each other.`);
     if (now.building !== before.building) changed.push(`From now on the villagers can build with ${{ buildings: "ready-made buildings only", blocks: "blocks only", both: "ready-made buildings and blocks" }[now.building]}.`);
+    if (now.planning !== before.planning) changed.push(planned(now.planning));
     const swapped = villagers.filter((v, i) => v !== from.meta.villagers[i]);
     if (swapped.length) this.checkLineup(villagers.filter((v) => !this.isDead(from, v)), swapped);
     await from.sim.idle();
@@ -231,7 +260,7 @@ export class Worlds {
     const s = w.store.get<WorldState>("world");
     return {
       id: w.id, name: w.meta.name, open: this.isOpen(w.id), running: w.sim.status === "running", day: s?.day ?? 1, started: !!s,
-      played: w.store.lastEventAt() ?? w.meta.created, copiedFrom: w.meta.copiedFrom, building: w.config.building, danger: w.config.danger, fighting: w.config.fighting, ended: w.sim.status === "ended",
+      played: w.store.lastEventAt() ?? w.meta.created, copiedFrom: w.meta.copiedFrom, building: w.config.building, danger: w.config.danger, fighting: w.config.fighting, planning: w.config.planning, ended: w.sim.status === "ended",
       villagers: w.config.villagers.filter((v) => !this.isDead(w, v)).map((v) => ({ id: villagerId(v.name), name: v.name, color: v.color, provider: v.provider, model: v.model })),
     };
   }

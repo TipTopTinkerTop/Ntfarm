@@ -105,11 +105,17 @@ function begin(village: Village, parts: Pick<Build, "name" | "x" | "y" | "z" | "
   return b;
 }
 /** Things that were on the island before anyone came. */
+const footing = (village: Village, m: { x: number; z: number; afloat?: boolean }, w: number, d: number) => // level with the ground in front, so that doors open
+  m.afloat ? village.land.sea + 1 : Math.min(...Array.from({ length: w }, (_, i) => village.land.ground(m.x + i, m.z + d)).filter((y) => y > 0));
+/** Worlds from before 0.3 have a radio hut that sits too low for anyone to get in. */
+export function lift(village: Village) {
+  for (const b of village.state.builds) { const m = b.landmark && village.island.landmarks.find((x) => x.name === b.name); if (m) b.y = footing(village, m, b.w, b.d); }
+}
 export function founding(village: Village) {
-  const { land, island } = village;
+  const { island } = village;
   for (const m of island.landmarks) {
     const { cells, w, d } = blueprint(island, m.design);
-    const b = begin(village, { name: m.name, landmark: true, afloat: m.afloat, by: "", x: m.x, y: m.afloat ? land.sea + 1 : land.ground(m.x, m.z), z: m.z, w, d });
+    const b = begin(village, { name: m.name, landmark: true, afloat: m.afloat, by: "", x: m.x, y: footing(village, m, w, d), z: m.z, w, d });
     b.blocks = Object.fromEntries(cells);
     b.version++;
     lay(village, b);
@@ -138,16 +144,21 @@ export function build(village: Village, v: Villager, target: string, name: strin
   const open = village.nearBuilds(v).filter((x) => total(x.missing)), type = Object.keys(island.buildings).find((t) => same(t, target));
   let b = open.find((x) => same(x.name, target)) ?? open.find((x) => x.type === type) ?? (type ? undefined : open[0]);
   if (!b) {
-    if (!type) return `I wanted to build "${target}", but nobody here knows how.`;
+    if (!type) return village.state.builds.some((x) => same(x.name, target)) ? `I wanted to help build "${target}", but it is already finished.` : `I wanted to build "${target}", but nobody here knows how.`;
     const recipe = island.buildings[type]!;
     if (!Object.keys(recipe.needs).some((k) => v.inventory[k])) return `I had nothing useful for a ${type}; it takes ${listItems(recipe.needs)}.`;
     const { w, d } = blueprint(island, recipe.design), at = findSite(village, v, w, d, recipe.afloat);
     if (!at) return `I looked for a place to build a ${type}, but there is no ${recipe.afloat ? "open water" : "free, level ground"} close by.`;
     approach(village, v, { x: at[0], z: at[2], w, d }, recipe.afloat ? 5 : 2);
+    village.labor(v, "build", { x: at[0] + w / 2, z: at[2] + d / 2 });
     b = begin(village, { name: uniqueName(village, name || `${v.name}'s ${type}`), type, afloat: recipe.afloat, by: v.id, x: at[0], y: at[1], z: at[2], w, d, missing: { ...recipe.needs } });
     village.makeRoom();
     does("build", `started a ${type} called "${b.name}"`, { build: b.id });
-  } else approach(village, v, b, b.afloat ? 5 : 2);
+  } else {
+    if (!Object.keys(b.missing).some((k) => v.inventory[k])) return `I had nothing that "${b.name}" still needs: ${listItems(b.missing)}.`;
+    approach(village, v, b, b.afloat ? 5 : 2);
+    village.labor(v, "build", { x: b.x + b.w / 2, z: b.z + b.d / 2 });
+  }
   const recipe = island.buildings[b.type!]!, added: Record<string, number> = {};
   for (const k of Object.keys(b.missing)) {
     const n = Math.min(v.inventory[k] ?? 0, b.missing[k]!);
@@ -193,11 +204,13 @@ export function placeBlocks(village: Village, v: Villager, name: string, design:
     const at = findSite(village, v, w, d);
     if (!at) return `I looked for a place to build "${name}", but there is no free, level ground of ${w} by ${d} blocks close by.`;
     approach(village, v, { x: at[0], z: at[2], w, d });
+    village.labor(v, "build", { x: at[0] + w / 2, z: at[2] + d / 2 });
     b = begin(village, { name: name || uniqueName(village, `${v.name}'s work`), by: v.id, x: at[0], y: at[1], z: at[2], w, d });
   } else {
+    approach(village, v, b);
+    village.labor(v, "build", { x: b.x + b.w / 2, z: b.z + b.d / 2 });
     const blocked = grow(village, b, w, d);
     if (blocked) return `I wanted to make "${b.name}" larger, but something is in the way ${blocked}.`;
-    approach(village, v, b);
   }
   const { new_, gone } = commit(village, v, b, trial, hand, goods);
   v.energy = clamp(v.energy - 10 - Math.floor((new_.length + gone.length) / island.blocksPerEnergy), 0, 100);

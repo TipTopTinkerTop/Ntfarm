@@ -43,9 +43,9 @@ export interface Yard {
   blocks: Record<string, Block>;
   /** What all chests here hold together. */
   store: Record<string, number>;
-  /** What switches and logic parts remember between turns. */
+  /** What switches and logic parts remember over time. */
   memory: Record<string, { on: boolean; was?: boolean; queue?: boolean[] }>;
-  /** The last turn's ticks: on/off pattern -> the positions that followed it. Positions that stayed off are left out. */
+  /** The latest ticks: on/off pattern -> the positions that followed it. Positions that stayed off are left out. */
   signals: Record<string, string>;
   /** What machines brought in today. */
   made: Record<string, number>;
@@ -156,7 +156,7 @@ export function build(yard: Yard, rules: BlockRules, design: string, hand: Recor
   for (const [k, n] of Object.entries(hand)) if (!n) delete hand[k];
   if (total(short)) problems.push(`Not enough material for ${counts(short)}.`);
   if (taken) problems.push(`${taken} ${taken === 1 ? "cell was" : "cells were"} already taken by other blocks.`);
-  if (stuck) problems.push(`I stopped after ${MAX_CHANGES} changes, which is all one turn allows.`);
+  if (stuck) problems.push(`I stopped after ${MAX_CHANGES} changes, which is all one design allows.`);
   if (changes) yard.version++;
   return { placed, removed, problems, touched };
 }
@@ -238,7 +238,7 @@ function circuitOf(yard: Yard, rules: BlockRules): Circuit {
   return c;
 }
 
-/** Runs one turn of ticks. Returns the words of the bells that rang, one entry for each bell. */
+/** Runs a quarter of an hour of ticks. Returns the words of the bells that rang, one entry for each bell. */
 export function run(yard: Yard, rules: BlockRules, now: { hour: number; present: number }): string[] {
   const c = circuitOf(yard, rules);
   yard.signals = {};
@@ -286,7 +286,7 @@ export function run(yard: Yard, rules: BlockRules, now: { hour: number; present:
   return [...rang.values()];
 }
 
-/** How much of the last turn each position was on, from 0 to 1. */
+/** How much of the time each position was on, from 0 to 1. */
 function duties(yard: Yard): Map<string, number> {
   const out = new Map<string, number>();
   for (const [p, list] of Object.entries(yard.signals)) { const on = [...p].filter((x) => x === "1").length / p.length; for (const at of list.split(" ")) out.set(at, on); }
@@ -336,13 +336,13 @@ export function closedRooms(yard: Yard, rules: BlockRules): Room[] {
 
 /** Positions of every block with this part. */
 export const partsAt = (yard: Yard, rules: BlockRules, part: Part) => Object.keys(yard.blocks).filter((at) => partOf(rules, yard.blocks[at]) === part);
-/** Positions of machines or lamps that had power for at least half of the last turn. */
+/** Positions of machines or lamps that had power for at least half of the time. */
 export function powered(yard: Yard, rules: BlockRules, part: Part): string[] {
   const on = duties(yard);
   return [...on].filter(([at, d]) => d >= 0.5 && partOf(rules, yard.blocks[at]) === part).map(([at]) => at);
 }
 
-/** Explains what every electric part did in the last turn, and why anything without power has none. */
+/** Explains what every electric part did lately, and why anything without power has none. */
 export function explain(yard: Yard, rules: BlockRules, limit = 16): string[] {
   const c = circuitOf(yard, rules), on = duties(yard), groups = new Map<string, string[]>();
   const state = (at: string) => { const d = on.get(at) ?? 0; return d === 0 ? "off" : d === 1 ? "on" : `on for ${Math.round(d * rules.ticksPerTurn)} of ${rules.ticksPerTurn} ticks`; };
@@ -375,7 +375,7 @@ export function guide(rules: BlockRules): string {
   return `Building with blocks
 - Each thing you build has its own name and its own grid, up to ${w} by ${d} cells and ${h} high. A position is x,y,z: x grows to the east, y grows upward, z grows to the south. 0,0,0 is on the ground in the north-west corner. A new build is placed on free ground near you; use the name of something nearby to change it.
 - A design is a list of commands with semicolons between them. Each fills one cell or a whole box, for example: wood 0,0,0 5,0,5; wood walls 0,1,0 5,3,5; remove 2,1,5 2,2,5; tile blue 0,4,0 5,4,5; sign 1,1,6 "Come in"
-- "walls" fills only the four sides of a box. A cell that is taken must be removed first. You can write a large design in one turn and go on another day.
+- "walls" fills only the four sides of a box. A cell that is taken must be removed first. You can write a large design in one step and go on another day.
 - You are two blocks tall, so a doorway is two doors high. People open doors by hand; creatures cannot.
 - Blocks are made on the spot from what you carry. Blocks you remove stay in your hands for later. Anyone can add to, change or remove anything.
 - Plain blocks: ${list([undefined, "sign", "chest", "bed", "stove", "torch", "crop"])}.
@@ -384,7 +384,7 @@ Electricity
 - Wire carries power through touching wire of the same kind; different kinds of wire do not mix. Parts touch on their six sides. Plain blocks do not carry power.
 - Wire: ${list(["wire"])}.
 - Gives power to everything it touches: ${list([...SOURCES])}.
-- Logic, placed with a direction such as "and east 3,0,2". It gives power only to the cell in front of it and reads every other side that touches wire or something that gives power: ${list([...GATES])}. Each answers one tick later, and ${rules.ticksPerTurn} ticks pass each time any villager takes a turn, so a loop can keep time or remember.
+- Logic, placed with a direction such as "and east 3,0,2". It gives power only to the cell in front of it and reads every other side that touches wire or something that gives power: ${list([...GATES])}. Each answers one tick later, and ${rules.ticksPerTurn} ticks pass every quarter of an hour, so a loop can keep time or remember.
 - Uses power when any side touches it: ${list([...USERS])}.
 - For example, this lamp shines only after dark: daylight 0,0,0; not east 1,0,0; lamp 2,0,0`;
 }

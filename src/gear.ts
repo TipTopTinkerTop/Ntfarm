@@ -1,4 +1,4 @@
-import { clamp, listItems, type Move, type Option, type Village, type Villager } from "./world.ts";
+import { clamp, listItems, type Option, type Step, type Village, type Villager } from "./world.ts";
 
 /** Tools, and what people fight with and wear. */
 export interface Gear {
@@ -35,15 +35,15 @@ export function options(village: Village, v: Villager): Option[] {
   const can = known(village).filter(([, g]) => Object.entries(g.needs).every(([m, n]) => (v.inventory[m] ?? 0) >= n)).map(([k]) => k);
   return can.length ? [{ action: "craft", targets: can, hint: "make something to use, wear or give away" }] : [];
 }
-export function craft(village: Village, v: Villager, option: Option, m: Move, does: Does): string {
+export function craft(village: Village, v: Villager, option: Option, m: Step, does: Does): string {
   const target = String(m.target ?? "").trim().toLowerCase();
   const k = option.targets.find((x) => x === target) ?? option.targets.find((x) => new RegExp(`\\b${x}\\b`, "i").test(`${target} ${m.text}`));
   if (!k) return `I wanted to make "${target}", but could not.`;
+  village.labor(v, "craft");
   for (const [need, n] of Object.entries(village.island.gear[k]!.needs)) village.take(v, need, n);
   v.inventory[k] = (v.inventory[k] ?? 0) + 1;
   if (!easy(village, v)) v.energy = clamp(v.energy - 10, 0, 100);
   village.count(v, "crafted");
-  village.play("do", v.id, "craft");
   const what = /s$|mail$/.test(k) ? k : a(k);
   does("craft", `made ${what}`);
   return `I made ${what}.`;

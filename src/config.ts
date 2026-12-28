@@ -11,6 +11,11 @@ import type { LandRules } from "../public/land.js";
 /** What villagers can build from now on: ready-made buildings, their own designs in blocks, or both. */
 export type Building = "buildings" | "blocks" | "both";
 export const BUILDING: Building[] = ["buildings", "blocks", "both"];
+/** Whether villagers plan the whole day each morning, or a few steps at a time. */
+export type Planning = "day" | "short";
+export const PLANNING: Planning[] = ["day", "short"];
+/** Minutes on the island for each second here. */
+export const SPEED = { least: 0.1, most: 60 };
 export type Effort = "low" | "medium" | "high";
 export interface ProviderConfig {
   type: "anthropic" | "openai-compatible" | "gemini" | "scripted";
@@ -22,6 +27,8 @@ export interface ProviderConfig {
   maxTokensParam?: string;
   /** Set false for servers that do not understand response_format json_schema. */
   jsonSchema?: boolean;
+  /** How many questions to send at the same time. One for servers of your own, six for the others. */
+  atOnce?: number;
   timeoutSeconds?: number;
 }
 export interface VillagerConfig {
@@ -46,7 +53,15 @@ export interface OutsideConfig {
 }
 export interface Config {
   villageName: string;
-  pace: { turnSeconds: number; roundsPerDay: number; runOnlyWhenWatched: boolean };
+  pace: {
+    /** Minutes on the island for each second here. */
+    speed: number;
+    /** How much faster time passes while everyone sleeps. */
+    asleep: number;
+    runOnlyWhenWatched: boolean;
+  };
+  /** How far ahead villagers plan. Suggested for a new world; a running world has its own. */
+  planning: Planning;
   budget: { dailyUsd: number; dailyTokens: number };
   feed: { holdForReview: boolean };
   bottles: { maxPerVisitorPerDay: number; maxLength: number };
@@ -76,7 +91,10 @@ export interface Island {
   resources: Record<string, { food?: number; max?: number; regrow?: number; /** Needed to gather it. */ tool?: string }>;
   plants: Record<string, { gives?: number; daysBack: number }>;
   gatherAmount: number;
-  hungerPerTurn: number;
+  /** Fullness lost each hour. */
+  hungerPerHour: { awake: number; asleep: number };
+  /** How many minutes each kind of work takes. */
+  minutes: Record<string, number>;
   carryLimit: number;
   /** How far, in steps, someone walks for what they want to do. Only "go" takes them further. */
   reach: number;
@@ -90,6 +108,8 @@ export interface Island {
   buildings: Record<string, Recipe>;
   gear: Record<string, Gear>;
   blocks: BlockRules;
+  /** The longest plan, and how often a day someone stops to think about what others say and what goes wrong. */
+  planning: Record<Planning, { steps: number; spoken: number; failed: number }>;
   danger: DangerRules;
   family: FamilyRules;
 }
@@ -131,8 +151,11 @@ export function knownModel(c: Config, provider: string, model: string): ModelCon
 export function validateConfig(c: Config): Config {
   const problems: string[] = [];
   const need = (ok: boolean, message: string) => { if (!ok) problems.push(message); };
-  need(c.pace?.turnSeconds >= 1, "pace.turnSeconds must be at least 1");
-  need(Number.isInteger(c.pace?.roundsPerDay) && c.pace.roundsPerDay >= 2, "pace.roundsPerDay must be a whole number of 2 or more");
+  // Settings from before there was a clock have no speed.
+  c.pace = { ...c.pace, speed: c.pace?.speed ?? 1, asleep: c.pace?.asleep ?? 6 };
+  need(c.pace.speed >= SPEED.least && c.pace.speed <= SPEED.most, `pace.speed must be from ${SPEED.least} to ${SPEED.most}`);
+  need(c.pace.asleep >= 1 && c.pace.asleep <= 20, "pace.asleep must be from 1 to 20");
+  need(PLANNING.includes(c.planning ??= "day"), `planning must be one of ${PLANNING.join(", ")}`);
   need(BUILDING.includes(c.building ??= "both"), `building must be one of ${BUILDING.join(", ")}`);
   need(typeof (c.danger ??= false) === "boolean" && typeof (c.fighting ??= false) === "boolean", "danger and fighting must be true or false");
   need(c.budget?.dailyUsd >= 0 && c.budget?.dailyTokens >= 0, "budget.dailyUsd and budget.dailyTokens must be 0 (no limit) or more");

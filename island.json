@@ -53,7 +53,12 @@
     "clay": {"daysBack": 8}
   },
   "gatherAmount": 3,
-  "hungerPerTurn": 4,
+  "hungerPerHour": { "awake": 2, "asleep": 1 },
+  "planning": {
+    "day": { "steps": 16, "spoken": 2, "failed": 1 },
+    "short": { "steps": 4, "spoken": 3, "failed": 1 }
+  },
+  "minutes": { "chop": 40, "dig": 45, "fish": 55, "pick": 35, "build": 60, "craft": 40, "cook": 30, "eat": 15, "write": 20, "print": 60, "radio": 30, "talk": 2, "use": 3, "bandage": 6, "fight": 4, "rest": 60, "nap": 90, "wait": 30 },
   "carryLimit": 20,
   "reach": 45,
   "hearing": 12,
@@ -134,18 +139,18 @@
       "not": {"needs": {"stone": 1}, "makes": 4, "color": "#4d6b7c", "part": "not", "about": "on when no input is on"},
       "xor": {"needs": {"stone": 1}, "makes": 4, "color": "#4d6b7c", "part": "xor", "about": "on when an odd number of inputs are on"},
       "delay": {"needs": {"stone": 1}, "makes": 4, "color": "#4d6b7c", "part": "delay", "about": "repeats its input some ticks later, as in delay east 5 3,0,2"},
-      "toggle": {"needs": {"stone": 1}, "makes": 4, "color": "#4d6b7c", "part": "toggle", "about": "changes between on and off each time its input turns on"},
+      "toggle": {"needs": {"stone": 1}, "makes": 4, "color": "#4d6b7c", "part": "toggle", "about": "changes between on and off each time its input comes on"},
       "lamp": {"needs": {"clay": 1}, "makes": 4, "color": "#ffd777", "part": "lamp", "paint": true, "about": "in any color"},
       "door": {"needs": {"wood": 1}, "makes": 2, "color": "#8a5a36", "texture": "planks", "part": "door", "about": "opens by hand; stands open while it has power"},
       "bell": {"needs": {"stone": 1}, "makes": 1, "color": "#d9b13b", "part": "bell", "about": "rings when its power turns on and the whole island hears it, with words in quotes if you add them"},
-      "harvester": {"needs": {"stone": 2, "wood": 1}, "makes": 1, "color": "#4f8a6a", "texture": "metal", "part": "harvest", "atMost": 3, "about": "gathers from what grows or swims within 10 blocks (ripe fruit, fish or trees) into the chests of the same build every turn it has power; up to 3 count in a build"},
+      "harvester": {"needs": {"stone": 2, "wood": 1}, "makes": 1, "color": "#4f8a6a", "texture": "metal", "part": "harvest", "atMost": 3, "about": "gathers from what grows or swims within 10 blocks (ripe fruit, fish or trees) into the chests of the same build every other hour, while it has power; up to 3 count in a build"},
       "sprinkler": {"needs": {"stone": 2, "clay": 1}, "makes": 1, "color": "#3f8fb5", "texture": "metal", "part": "grow", "atMost": 1, "about": "plants within 10 blocks grow back twice as fast while it has power; 1 counts in a build"},
       "heater": {"needs": {"stone": 2, "clay": 1}, "makes": 1, "color": "#c9643c", "texture": "metal", "part": "heat", "about": "gives warmth while it has power"}
     },
     "roomCells": 8
   },
   "danger": {
-    "nightRounds": 3,
+    
     "quietNights": 1,
     "creaturesPerAdult": 0.55,
     "creaturesPerDay": 0.2,
@@ -166,7 +171,7 @@
     "lightReach": 9,
     "warmReach": 6,
     "sees": 60,
-    "strides": 45,
+    "alarm": 9, "biteEvery": 4, "coldEvery": 150, 
     "meetChance": 0.8
   },
   "family": {

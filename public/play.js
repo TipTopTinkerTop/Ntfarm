@@ -334,7 +334,7 @@ export function createPlay({ scene, island, state, redraw, showTab }) {
       const me = s.guests.find((g) => g.id === s.me && !g.out);
       if (!on) { if (me && s.status !== "resting") { try { begin(await api("play")); } catch { /* the next message tries again */ } } return; }
       if (!me) return ended("You are no longer on the island.");
-      const key = [s.day, s.round, me.health, !!me.down].join();
+      const key = [s.day, Math.floor(s.hour * 4), me.health, !!me.down].join();
       if (key !== seen) { if (seen && me.down && !mine.down) say("You were knocked out. You wake up on the square in the morning."); seen = key; if (!busy) void look(); }
     },
   };

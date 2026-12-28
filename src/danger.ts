@@ -1,25 +1,26 @@
 import type { Spot } from "../public/land.js";
+import { PROWL } from "../public/pace.js";
 import { partsAt, powered } from "./blocks.ts";
 import { boxGap, cellOf, roomAt } from "./builds.ts";
 import { knockOut } from "./guests.ts";
 import { a, best, wearOut, type Does } from "./gear.ts";
 import { enter, isWarm, lieDown, refuge } from "./homes.ts";
-import { clamp, listItems, type Move, type Option, type Village, type Villager } from "./world.ts";
+import { clamp, listItems, type Option, type Past, type Step, type Village, type Villager } from "./world.ts";
 
 /** Night creatures, health, gear and death. Only used in worlds with dangerous nights. */
 export interface CreatureKind { shape: string; color: string; health: number; damage: number; often: number; fromDay?: number; fearsLight?: boolean; drops: Record<string, number>; about: string }
 export interface DangerRules {
-  nightRounds: number; quietNights: number; creaturesPerAdult: number; creaturesPerDay: number; mostCreatures: number;
+  quietNights: number; creaturesPerAdult: number; creaturesPerDay: number; mostCreatures: number;
   cold: number; morningHealth: number; bareHands: number;
-  /** Distances in blocks: how far light and warmth reach, how far creatures sense people, and how far they get in a round. */
-  lightReach: number; warmReach: number; sees: number; strides: number;
-  /** How often a creature that gets to someone hurts them that round. */
-  meetChance: number;
+  /** Distances in blocks: how far light and warmth reach, how far creatures sense people, and how close they get before someone's body reacts. */
+  lightReach: number; warmReach: number; sees: number; alarm: number;
+  /** Minutes between two bites, how often one hits, and minutes between two times the cold bites. */
+  biteEvery: number; meetChance: number; coldEvery: number;
   creatures: Record<string, CreatureKind>;
   materials: Record<string, { food?: number }>;
 }
-export interface Creature { id: number; kind: string; x: number; y: number; z: number; place: string; health: number }
-export interface Grave { id: string; name: string; color: string; model: string; x: number; y: number; z: number; place: string; day: number; cause: string; identity: string; stats: Record<string, number>; parents?: string[] }
+export interface Creature { id: number; kind: string; x: number; y: number; z: number; place: string; health: number; /** When it moves on, and when it can bite again. */ free: number; bite: number }
+export interface Grave { id: string; name: string; color: string; model: string; x: number; y: number; z: number; place: string; day: number; cause: string; identity: string; stats: Record<string, number>; parents?: string[]; past?: Past[]; since?: number }
 
 const CHILL_FLOOR = 10; // cold weakens, but does not kill
 const pick = <T>(village: Village, xs: T[]): T => xs[Math.floor(village.random() * xs.length)]!;
@@ -49,13 +50,14 @@ export function options(village: Village, v: Villager): Option[] {
   return out;
 }
 
-export function perform(village: Village, v: Villager, option: Option, m: Move, does: Does): string {
+export function perform(village: Village, v: Villager, option: Option, m: Step, does: Does): string {
   const target = String(m.target ?? "").trim().toLowerCase();
   const person = () => village.near(v).find((o) => o.name.toLowerCase() === target);
   switch (option.action) {
     case "shelter": {
       const to = refuge(village, v)!;
       if (!(to.id === v.home ? lieDown(village, v, to) : enter(village, v, to))) return `I ran for "${to.name}", but could not get in.`;
+      if (!village.isNight && !v.human) village.labor(v, "rest");
       v.energy = clamp(v.energy + 20, 0, 100);
       does("shelter", `took shelter in "${to.name}"`);
       return `I took shelter in "${to.name}".`;
@@ -63,7 +65,7 @@ export function perform(village: Village, v: Villager, option: Option, m: Move, 
     case "heal": {
       const o = person() ?? v, item = best(village, v, "medicine", "heals")!;
       if (o !== v) village.walkUpTo(v, o);
-      village.play("do", v.id, "use");
+      village.labor(v, "bandage", o === v ? null : o);
       village.take(v, item[0], 1);
       o.health = clamp(o.health + item[1].heals!, 0, 100);
       village.count(v, "healed");
@@ -81,9 +83,13 @@ function attack(village: Village, v: Villager, target: string, does: Does): stri
   const how = weapon ? ` with ${a(weapon[0])}` : "";
   const other = strikable(village, v).find((o) => o.name.toLowerCase() === target);
   /** Archers keep their distance. */
-  const close = (p: { x: number; y: number; z: number }, id: string) => { if (!weapon?.[1].cover) village.walkUpTo(v, p, 2); village.play("hit", v.id, id, weapon?.[1].cover ? "far" : "near"); };
-  v.cover = weapon?.[1].cover;
-  v.energy = clamp(v.energy - 5, 0, 100);
+  const close = (p: { x: number; y: number; z: number }, id: string) => {
+    if (!weapon?.[1].cover) village.walkUpTo(v, p, 2);
+    village.labor(v, "fight", p);
+    village.play("hit", v.id, id, weapon?.[1].cover ? "far" : "near");
+    v.cover = weapon?.[1].cover;
+    v.energy = clamp(v.energy - 3, 0, 100);
+  };
   if (other) {
     close(other, other.id);
     wearOut(village, v, weapon);
@@ -131,12 +137,11 @@ function hurt(village: Village, v: Villager, force: number, by: string, cause: s
 
 /** Death is final. What they carried stays where they fell. */
 export function die(village: Village, v: Villager, cause: string) {
-  const s = village.state, i = s.villagers.indexOf(v), where = village.whereIs(v);
-  s.villagers.splice(i, 1);
-  if (i < s.next) s.next--;
+  const s = village.state, where = village.whereIs(v);
+  s.villagers = s.villagers.filter((o) => o !== v);
   village.drop(v, v.inventory);
   village.play("fall", v.id);
-  s.graves.push({ id: v.id, name: v.name, color: v.color, model: v.model, x: v.x, y: v.y, z: v.z, place: v.place, day: s.day, cause, identity: v.mind.identity, stats: v.stats, ...(v.parents ? { parents: v.parents } : {}) });
+  s.graves.push({ id: v.id, name: v.name, color: v.color, model: v.model, x: v.x, y: v.y, z: v.z, place: v.place, day: s.day, cause, identity: v.mind.identity, stats: v.stats, ...(v.parents ? { parents: v.parents } : {}), ...(v.past ? { past: v.past, since: v.since } : {}) });
   s.families = s.families.filter((f) => f.agreed || !f.parents.includes(v.id));
   const text = `${v.name} died ${where} on day ${s.day}, ${cause}.`;
   village.emit({ kind: "death", actor: null, place: v.place, text, data: { villager: v.id } });
@@ -155,7 +160,7 @@ export function nightfall(village: Village) {
   const n = clamp(Math.round(adults * danger.creaturesPerAdult + s.day * danger.creaturesPerDay), 1, danger.mostCreatures);
   for (let i = 0; i < n; i++) {
     const kind = pick(village, kinds), k = danger.creatures[kind]!, at = lair(village, !!k.fearsLight);
-    if (at) s.creatures.push({ id: ++s.seq, kind, x: at[0], y: at[1], z: at[2], place: village.nearest({ x: at[0], z: at[2] }).id, health: k.health });
+    if (at) s.creatures.push({ id: ++s.seq, kind, x: at[0], y: at[1], z: at[2], place: village.nearest({ x: at[0], z: at[2] }).id, health: k.health, free: s.time, bite: s.time });
   }
   const where = [...new Set(s.creatures.map((c) => village.place(c.place).name))].join(", ");
   const text = `It gets dark. Creatures are about${where ? ` near the ${where}` : ""}.`;
@@ -174,39 +179,67 @@ function lair(village: Village, dark: boolean): Spot | null {
   return null;
 }
 
-/** The creatures' own turn, after every villager has had theirs. They walk, and only reach those they can get to. */
-export function prowl(village: Village) {
-  const s = village.state, { danger } = village.island, { land } = village;
-  for (const c of [...s.creatures]) {
-    const kind = danger.creatures[c.kind]!, prey = village.people.filter((v) => !safe(village, v) && !(kind.fearsLight && isLit(village, v)));
-    const free = (x: number, y: number, z: number) => !s.creatures.some((o) => o !== c && o.x === x && o.y === y && o.z === z);
-    const beside = (x: number, y: number, z: number) => prey.find((v) => Math.abs(v.x - x) + Math.abs(v.z - z) === 1 && Math.abs(v.y - y) <= 1);
-    let way = prey.length ? land.route([c.x, c.y, c.z], (x, y, z) => !!beside(x, y, z) && free(x, y, z), null, { max: danger.sees, person: false }) : null;
-    if (!way) {
-      const turn = village.random() * Math.PI * 2, to = { x: Math.round(c.x + Math.cos(turn) * 14), z: Math.round(c.z + Math.sin(turn) * 14) };
-      way = land.route([c.x, c.y, c.z], (x, y, z) => Math.abs(x - to.x) + Math.abs(z - to.z) <= 3 && free(x, y, z) && !(kind.fearsLight && isLit(village, { x, z })), to, { max: 40, person: false });
-    }
-    if (!way) continue;
-    way = way.slice(0, danger.strides + 1);
-    if (way.length > 1) village.play("walk", `c${c.id}`, way.flat());
-    [c.x, c.y, c.z] = way.at(-1)!;
-    c.place = village.nearest(c).id;
-    const v = beside(c.x, c.y, c.z);
-    if (!v || village.random() >= danger.meetChance) continue;
+const flat = (a: { x: number; z: number }, b: { x: number; z: number }) => Math.hypot(a.x - b.x, a.z - b.z);
+/** The creature that is about to reach someone who is out in the open, if there is one. */
+export function threat(village: Village, v: Villager): Creature | null {
+  const { creatures } = village.state, { danger } = village.island;
+  if (!creatures.length || safe(village, v)) return null;
+  return creatures.filter((c) => flat(c, v) <= danger.alarm && Math.abs(c.y - v.y) <= 6 && !(danger.creatures[c.kind]!.fearsLight && isLit(village, v))).sort((a, b) => flat(a, v) - flat(b, v))[0] ?? null;
+}
+/** Runs from whatever is close, to where it is furthest away. */
+export function flee(village: Village, v: Villager, does: Does): string {
+  const c = threat(village, v);
+  if (!c) { does("flee", ""); return ""; }
+  const away = { x: v.x + (v.x - c.x) * 4, z: v.z + (v.z - c.z) * 4 }, enough = village.island.danger.alarm * 2.2;
+  if (!village.walk(v, (x, _y, z) => Math.hypot(x - c.x, z - c.z) >= enough, away, village.island.reach)) return `I tried to get away from the ${c.kind}, but found no way out.`;
+  does("flee", `ran from the ${c.kind}`);
+  return `I ran from a ${c.kind}.`;
+}
+
+/** One stretch of a creature's way. They walk, and only reach those they can get to. */
+export function stalk(village: Village, c: Creature) {
+  const s = village.state, { danger } = village.island, { land } = village, kind = danger.creatures[c.kind]!;
+  const free = (x: number, y: number, z: number) => !s.creatures.some((o) => o !== c && o.x === x && o.y === y && o.z === z);
+  const prey = village.people.filter((v) => flat(v, c) <= danger.sees && !safe(village, v) && !(kind.fearsLight && isLit(village, v))).sort((a, b) => flat(a, c) - flat(b, c));
+  const beside = (x: number, y: number, z: number) => prey.find((v) => Math.abs(v.x - x) + Math.abs(v.z - z) === 1 && Math.abs(v.y - y) <= 1);
+  c.free = s.time + 1;
+  const v = beside(c.x, c.y, c.z);
+  if (v) {
+    if (s.time < c.bite) return;
+    c.bite = s.time + danger.biteEvery;
+    if (village.random() >= danger.meetChance) return;
     const force = Math.round(kind.damage * (0.7 + village.random() * 0.6)), who = `${a(c.kind).replace(/^a/, "A")} attacked ${v.name}`;
     village.play("hit", `c${c.id}`, v.id, "near");
     village.emit({ kind: "creature", actor: null, place: c.place, text: `${who} ${village.whereIs(v)}.`, data: { creature: c.id, to: v.id } });
     for (const o of village.near(v)) if (o !== v) village.remember(o, `${who}.`);
-    hurt(village, v, force, a(c.kind), `killed by ${a(c.kind)}`);
+    if (!hurt(village, v, force, a(c.kind), `killed by ${a(c.kind)}`).dead) village.startle(v);
+    return;
   }
+  let way = prey[0] ? land.route([c.x, c.y, c.z], (x, y, z) => !!beside(x, y, z) && free(x, y, z), prey[0], { max: danger.sees, person: false })?.slice(0, 9) : null, rest = 0;
+  if (!way) {
+    const turn = village.random() * Math.PI * 2, to = { x: Math.round(c.x + Math.cos(turn) * 14), z: Math.round(c.z + Math.sin(turn) * 14) };
+    way = land.route([c.x, c.y, c.z], (x, y, z) => Math.abs(x - to.x) + Math.abs(z - to.z) <= 3 && free(x, y, z) && !(kind.fearsLight && isLit(village, { x, z })), to, { max: 40, person: false });
+    rest = 5 + village.random() * 20;
+  }
+  if (!way) { c.free = s.time + rest; return; }
+  if (way.length > 1) village.play("prowl", `c${c.id}`, way.flat());
+  [c.x, c.y, c.z] = way.at(-1)!;
+  c.place = village.nearest(c).id;
+  c.free = s.time + Math.max(0.5, (way.length - 1) / PROWL) + rest;
+  for (const o of village.people) if (flat(o, c) <= danger.alarm && threat(village, o)) village.startle(o);
+}
+
+/** The cold bites those who are out in the open at night. */
+export function chill(village: Village) {
+  const { danger } = village.island;
   for (const v of village.people) {
     if (safe(village, v) || isWarm(village, v)) continue;
     const worn = [best(village, v, "clothes", "warm"), best(village, v, "hat", "warm")];
-    const chill = Math.max(0, danger.cold - worn.reduce((n, w) => n + (w?.[1].warm ?? 0), 0));
+    const cold = Math.max(0, danger.cold - worn.reduce((n, w) => n + (w?.[1].warm ?? 0), 0));
     for (const w of worn) wearOut(village, v, w);
-    if (chill && v.health > CHILL_FLOOR) {
-      v.health = Math.max(CHILL_FLOOR, v.health - chill);
-      village.remember(v, `I was cold in the open and lost ${chill} health.`);
+    if (cold && v.health > CHILL_FLOOR) {
+      v.health = Math.max(CHILL_FLOOR, v.health - cold);
+      village.remember(v, `I was cold in the open and lost ${cold} health.`);
     }
   }
 }
@@ -224,10 +257,11 @@ export function dawn(village: Village) {
 export function guide(village: Village): string {
   const { danger, blocks } = village.island, { config } = village;
   return `Nights are dangerous
-- After dark there are ${danger.nightRounds} more turns, and from night ${danger.quietNights + 1} creatures roam the island until dawn, walking towards anyone outside: ${Object.entries(danger.creatures).map(([k, c]) => `${k} (health ${c.health}, damage about ${c.damage}, leaves ${listItems(c.drops)}; ${c.about})`).join(", ")}.
+- It is dark from ${village.island.hours.to}:00 to ${village.island.hours.from}:00. From night ${danger.quietNights + 1} creatures roam the island until dawn, walking towards anyone outside: ${Object.entries(danger.creatures).map(([k, c]) => `${k} (health ${c.health}, damage about ${c.damage}, leaves ${listItems(c.drops)}; ${c.about})`).join(", ")}.
 - You have health from 0 to 100. At 0 you die, and death is final. Each morning you regain ${danger.morningHealth} if your fullness is at least 30.
+- When a creature comes close, your body does at once what you chose under if_attacked: run for shelter, fight or flee. Then you get to think. Running is a little faster than they are.
 - You are safe inside a closed room: walls, a roof and a door, with ${blocks.roomCells} empty cells for each person${village.hasBlocks ? "; a door with power stands open and lets everything in" : ""}. ${config.building === "blocks" ? "" : "A hut, workshop, library, hall or tower has one. "}The radio hut at the Lookout does too.
-- Zombies stay out of the light of torches, fires, stoves and lit lamps (${danger.lightReach} blocks). Staying in the open at night costs ${danger.cold} health a turn from cold, unless you wear something warm or stand by a fire, a stove or the Warm Springs.
+- Zombies stay out of the light of torches, fires, stoves and lit lamps (${danger.lightReach} blocks). Staying in the open at night costs ${danger.cold} health every ${danger.coldEvery / 60} hours from cold, unless you wear something warm or stand by a fire, a stove or the Warm Springs.
 ${config.fighting ? "- Villagers are able to attack each other. The others will see it and remember." : "- Weapons only work on creatures, never on villagers."}`;
 }
 

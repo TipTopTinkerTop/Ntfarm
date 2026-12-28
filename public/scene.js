@@ -4,6 +4,7 @@ import { createBuilds } from "/blocks.js";
 import { colorOf, createGround } from "/ground.js";
 import { ID, idOfPart, Land, PLANTS, mix, plantCells, smooth } from "/land.js";
 import { createActor } from "/people.js";
+import { takes } from "/pace.js";
 import { createPlayback } from "/playback.js";
 
 const C = (hex) => new THREE.Color(hex);
@@ -11,12 +12,12 @@ const SKY = [ // hour, sky, sunlight colour, sun strength, ambient strength
   [0, "#141f3c", "#8fa6e6", 0.9, 1], [3.5, "#1b2a4d", "#8fa6e6", 0.9, 1], [5, "#33507a", "#ffb58a", 1, 1.4], [7, "#f0c9a8", "#ffd0a0", 2.6, 2.2], [10, "#a9d8e6", "#fff3dc", 3.4, 2.5],
   [16, "#9fd0e0", "#fff0d0", 3.3, 2.5], [19, "#eba987", "#ff9d66", 2.4, 1.8], [21, "#3d4a78", "#8fa3e0", 1, 1.3], [22, "#182544", "#8fa6e6", 0.9, 1],
 ].map(([h, sky, sun, s, a]) => ({ h, sky: C(sky), sun: C(sun), s, a }));
-const WALK = 4.6, LIGHTS = 6, DWELL = 12000; // blocks a second, lamps that light up their surroundings, and the least time to stay with one villager
+const LIGHTS = 6, DWELL = 12000; // lamps that light up their surroundings, and the least time to stay with one villager
 const EARTH = new Set([ID.STONE, ID.DIRT, ID.IRON, ID.GRASS, ID.SAND, ID.CLAY, ID.SNOW]);
 const middle = ([x, y, z]) => new THREE.Vector3(x + 0.5, y, z + 0.5);
 const cube = new THREE.BoxGeometry(1, 1, 1);
 
-export function createScene(canvas, labels, island, { onPick, onAuto, load }) {
+export function createScene(canvas, labels, island, { onPick, onAuto, load, clock }) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
   let ratio = Math.min(devicePixelRatio, 2);
   renderer.setPixelRatio(ratio);
@@ -100,10 +101,12 @@ export function createScene(canvas, labels, island, { onPick, onAuto, load }) {
     version = m.to;
     const acts = m.acts.filter((a) => !(a[0] === "stroll" && a[1] === own)); // their own steps have been taken already
     playback.add(acts);
-    const hurt = acts.find((a) => a[0] === "hit" && actors.get(a[2])?.person)?.[2], who = hurt ?? acts.findLast((a) => a[0] !== "stroll" && actors.get(a[1])?.person)?.[1];
+    const hurt = acts.find((a) => a[0] === "hit" && actors.get(a[2])?.person)?.[2], who = hurt ?? acts.findLast((a) => a[0] !== "stroll" && !(a[0] === "work" && QUIET.has(a[2])) && actors.get(a[1])?.person)?.[1];
     if (auto && who && (hurt || performance.now() > stayUntil)) { following = who; stayUntil = performance.now() + DWELL; }
     if (document.hidden) playback.flush();
   }
+
+  const QUIET = new Set(["wait", "rest", "nap"]); // nothing to look at
 
   // Everyone who moves
   let own = null; // whoever has jumped in here
@@ -212,17 +215,24 @@ export function createScene(canvas, labels, island, { onPick, onAuto, load }) {
     else if (what === "reap") builds.picked(on, { [x]: y });
     else if (what === "crops") builds.picked(on, x);
   }
-  const strides = (what) => what === "walk" || what === "stroll";
+  const strides = (what) => what === "walk" || what === "stroll" || what === "prowl";
   const TOOL = { gone: "axe", dig: "pick", fish: "rod", place: "axe" };
+  /** How work looks: the pose, what is in the hand, and the colour of the chips that fly. */
+  const WORK = {
+    chop: ["swing", "axe", "#9a6b43"], dig: ["swing", "pick", "#a3a9a8"], build: ["swing", "axe", "#c79a63"], fish: ["fish", "rod"], pick: ["work"], craft: ["work", null, "#c79a63"], cook: ["work"], bandage: ["work"],
+    use: ["work"], write: ["work"], print: ["work"], radio: ["work"], eat: ["eat"], rest: ["sit"], nap: ["sit"], fight: [null, "weapon"], talk: [null], wait: [null],
+  };
   const blocksShown = new WeakMap();
   const playback = createPlayback({
-    seconds: (a) => ({ walk: () => (a[2].length / 3 - 1) / WALK, stroll: () => (a[2].length / 3 - 1) / 5.4, gone: () => 2.4, pick: () => 0.9, dig: () => 1, fish: () => 4.5, reap: () => 0.8, place: () => (a[1] === own ? 0.25 : 0) || Math.min(9, 0.8 + Object.keys(a[3]).length * 0.12 + a[4].length * 0.05), do: () => 1.8, hit: () => 0.8, fall: () => 1.3, sleep: () => 0.2 })[a[1] === null ? "" : a[0]]?.() ?? 0,
+    minutes: (a) => (a[0] === "place" && a[1] === own ? 0.25 : takes(a)),
     knows: (who) => actors.has(who),
     start(a) {
       const [what, who, on] = a, p = actors.get(who);
       if (!p) return;
-      if (p.bed) { p.bed = null; p.g.position.copy(middle(p.at)); }
-      p.hold(what === "hit" ? p.weapon : TOOL[what] ?? null);
+      if (p.bed && !(what === "work" && on === "nap")) { p.bed = null; p.g.position.copy(middle(p.at)); }
+      const tool = what === "hit" ? "weapon" : what === "work" ? WORK[on]?.[1] : TOOL[what];
+      p.hold(tool === "weapon" ? p.weapon : tool ?? null);
+      if (what === "work" && a[4]) face(p, a[4][0] + 0.5, a[4][1] + 0.5);
       if (what === "gone" || what === "pick") { const f = land.plants[on]; face(p, f.x + 0.5, f.z + 0.5); }
       if (what === "dig") { const [x, , z] = on.split(",").map(Number); face(p, x + 0.5, z + 0.5); }
       if (what === "fish") face(p, on[0] + 0.5, on[2] + 0.5);
@@ -241,8 +251,8 @@ export function createScene(canvas, labels, island, { onPick, onAuto, load }) {
         if (land.get(...(k < 0.5 ? A : B)) === ID.WATER) p.g.position.y += 0.1;
         p.turn = Math.atan2(B[0] - A[0], B[2] - A[2]);
         setPose(p, "walk");
-      } else if (what === "gone") { setPose(p, "swing", (t * 4) % 1); if (beat(4)) { const f = land.plants[on]; chips(new THREE.Vector3(f.x + 0.5, f.y + 1.9, f.z + 0.5), colorOf(PLANTS[f.kind].log), 5); } }
-      else if (what === "dig") setPose(p, "swing", (t * 2) % 1);
+      } else if (what === "gone") { setPose(p, "swing", t); if (beat(2)) { const f = land.plants[on]; chips(new THREE.Vector3(f.x + 0.5, f.y + 1.9, f.z + 0.5), colorOf(PLANTS[f.kind].log), 5); } }
+      else if (what === "dig") setPose(p, "swing", t);
       else if (what === "place") {
         setPose(p, "swing", (t * Math.max(1, Math.round(Object.keys(a[3]).length / 8))) % 1);
         // The blocks go up from the ground, a few at a time.
@@ -253,7 +263,12 @@ export function createScene(canvas, labels, island, { onPick, onAuto, load }) {
       } else if (what === "hit") { setPose(p, "lunge", t); const o = actors.get(on); if (o && t > 0.4 && !o.tinted) { o.tint(true); o.tinted = 0.35; } }
       else if (what === "fish") setPose(p, "fish", t);
       else if (what === "fall") setPose(p, "fall", t);
-      else if (what === "do") { setPose(p, { eat: "eat", rest: "sit" }[on] ?? "work", t); if (on === "craft" && beat(4)) chips(p.g.position.clone().add(new THREE.Vector3(Math.sin(p.turn) * 0.7, 0.9, Math.cos(p.turn) * 0.7)), "#c79a63", 4); }
+      else if (what === "work") {
+        // Work goes on for as long as it takes, at the pace of the hands.
+        const [pose, , color] = WORK[on] ?? ["work"], s = performance.now() / 1000 + p.g.id * 0.37, swing = Math.floor(s);
+        setPose(p, pose, pose === "swing" ? s % 1 : pose === "fish" ? (s / 5) % 1 : s * 0.55);
+        if (color && swing !== p.swung) { p.swung = swing; chips(p.g.position.clone().add(new THREE.Vector3(Math.sin(p.turn) * 0.8, on === "chop" ? 1.5 : 0.9, Math.cos(p.turn) * 0.8)), color, 4); }
+      }
       else if (what === "pick" || what === "reap") setPose(p, "work", t);
     },
     end(a, shown) {
@@ -265,7 +280,7 @@ export function createScene(canvas, labels, island, { onPick, onAuto, load }) {
       p.beat = 0;
       if (strides(what)) { p.at = on.slice(-3); if (what === "stroll") p.goal = p.at; p.g.position.copy(middle(p.at)); }
       if (what === "sleep") p.bed = on;
-      setPose(p, what === "do" && on === "rest" ? "sit" : null);
+      setPose(p, null);
       if (what === "fall" || what === "leave") leave(p);
     },
   });
@@ -328,6 +343,7 @@ export function createScene(canvas, labels, island, { onPick, onAuto, load }) {
     for (const v of next.villagers) {
       const p = place(v.id, v, () => person(v));
       p.goalBed = v.bed ?? null;
+      p.asleep = !!v.asleep;
       p.el.classList.toggle("thinking", next.thinking.includes(v.id));
       p.el.classList.toggle("hurt", v.health < 40);
       dress(p, v);
@@ -544,13 +560,12 @@ export function createScene(canvas, labels, island, { onPick, onAuto, load }) {
     before = now;
     // Slower computers get fewer pixels.
     if (land && !ground.pending && passed < 500) { slow += passed; if (++frames === 90) { if (slow / 90 > 30 && ratio > 0.75) { ratio = Math.max(0.75, ratio * 0.75); renderer.setPixelRatio(ratio); resize(); } slow = frames = 0; } }
-    const hour = state?.hour ?? 12;
-    shownHour = shownHour === null || Math.abs(hour - shownHour) < 0.01 ? hour : hour < shownHour - 8 ? hour : mix(shownHour, hour, Math.min(1, dt * 0.8));
+    const { hour, rate } = clock();
+    shownHour = shownHour === null || Math.abs(hour - shownHour) < 0.01 ? hour : hour < shownHour - 8 ? hour : mix(shownHour, hour, Math.min(1, dt * Math.max(0.8, rate / 6)));
     light(shownHour);
     if (land) {
       if (wrongSince && now - wrongSince > 4000) { wrongSince = 0; void reload(); }
-      const turn = Math.max(2, (state?.pace ?? 60)) * Math.max(1, state?.villagers.length ?? 1) * 0.85;
-      playback.tick(Math.min(1, passed / 1000), (who) => who === own ? 5 : (String(who).startsWith("c") && !actors.get(who)?.person ? Math.min(turn, 14) : turn));
+playback.tick(Math.min(1, passed / 1000), (who) => (who === own ? Math.max(1, rate) : rate));
       if (stumpsChanged) drawStumps();
       ground.refresh(controls.target);
       lightLamps(now);
@@ -570,12 +585,13 @@ export function createScene(canvas, labels, island, { onPick, onAuto, load }) {
         if (p.away) { leave(p); continue; }
         if (p.goal && !(p.id === own && p.settled) && (!p.settled || p.at.join() !== p.goal.join())) { p.at = p.goal; p.settled = true; p.g.position.copy(middle(p.at)); }
         p.bed = p.goalBed ?? null;
-        p.hold(dark > 0.5 && p.weapon ? p.weapon : null);
+        p.hold(dark > 0.5 && p.weapon && !p.asleep ? p.weapon : null);
+        if (p.id !== own) p.posing = p.asleep ? "sleep" : null;
       }
       if (p.bed) { p.g.position.set(p.bed[0] + 0.5, p.bed[1] + 0.48, p.bed[2] + 1.86); p.turn = 0; p.g.rotation.y = 0; }
       const turn = ((p.turn - p.g.rotation.y + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
       p.g.rotation.y += turn * Math.min(1, dt * 12);
-      p.pose(p.bed ? "sleep" : p.posing, dt, p.t);
+      p.pose(p.bed ? "sleep" : p.posing, p.id === own ? dt : dt * Math.min(4, Math.max(0.3, rate)), p.t);
       if (p.tinted && (p.tinted -= dt) <= 0) { p.tinted = 0; p.tint(false); }
       if (p.bubble) { if (!p.bubble.hidden && now > p.until) p.bubble.hidden = true; p.el.style.zIndex = p.bubble.hidden ? 2 : 3; }
     }

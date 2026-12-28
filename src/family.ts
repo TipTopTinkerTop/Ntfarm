@@ -1,7 +1,7 @@
 import { villagerId, type VillagerConfig } from "./config.ts";
 import { enter } from "./homes.ts";
 import { clean } from "./text.ts";
-import { listItems, type Move, type Option, type Village, type Villager } from "./world.ts";
+import { listItems, type Option, type Step, type Village, type Villager } from "./world.ts";
 
 /** Two adults can agree to raise a child, who arrives the next morning. */
 export interface FamilyRules { food: number; grownAfterDays: number; daysBetween: number; mostVillagers: number }
@@ -26,7 +26,7 @@ export function options(village: Village, v: Villager): Option[] {
   return [{ action: "raise_child", targets: partners.map((o) => o.name), hint: `ask another adult here to raise a child with you, or agree if they asked; it takes ${family.food} food between you; target = who, text = the child's name${asked.length ? `. ${asked.join(". ")}` : ""}` }];
 }
 
-export function perform(village: Village, v: Villager, option: Option, m: Move, does: (kind: string, text: string, data?: Record<string, unknown>) => void): string {
+export function perform(village: Village, v: Villager, option: Option, m: Step, does: (kind: string, text: string, data?: Record<string, unknown>) => void): string {
   const s = village.state, { family } = village.island, name = clean(m.text, 20);
   const other = village.near(v).find((o) => option.targets.includes(o.name) && o.name.toLowerCase() === clean(m.target, 40).toLowerCase());
   if (!other) return `I wanted to raise a child with "${clean(m.target, 40)}", but they are not here.`;
@@ -37,6 +37,7 @@ export function perform(village: Village, v: Villager, option: Option, m: Move, 
     if (taken) return `I wanted to name a child ${name}, but someone already has or had that name.`;
     s.families = s.families.filter((f) => f.agreed || f.parents[0] !== v.id);
     s.families.push({ parents: [v.id, other.id], name, day: s.day });
+    village.stir(other, { kind: "spoken", text: `${v.name} asks you to raise a child together, called ${name}. You can agree with raise_child.`, from: v });
     village.remember(other, `${v.name} asked me to raise a child with them, called ${name}. I can agree with raise_child while we are near each other.`);
     does("family", `asked ${other.name} to raise a child together, called ${name}`, { to: other.id });
     return `I asked ${other.name} to raise a child with me, called ${name}. They can agree until day ${s.day + OFFER_LASTS}.`;

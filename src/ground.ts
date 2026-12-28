@@ -55,10 +55,10 @@ function offers(village: Village, res: string, x: number, y: number, z: number):
   if (res === "fish") return !!waterBeside(village, x, y, z) && !warmPool(village, x, z);
   return diggable(village, x, y, z, DIG[res]!).length > 0;
 }
-const seen = new WeakMap<Village, { key: string; found: Record<string, Spot> }>();
+const seen = new WeakMap<Villager, { key: string; found: Record<string, Spot> }>();
 /** The nearest spot for each thing that can be gathered within walking reach. */
 export function survey(village: Village, v: Villager): Record<string, Spot> {
-  const key = `${v.x},${v.y},${v.z} ${village.state.land.version} ${village.state.day}`, cached = seen.get(village);
+  const key = `${v.x},${v.y},${v.z} ${village.state.land.version} ${village.state.day}`, cached = seen.get(v);
   if (cached?.key === key) return cached.found;
   const found: Record<string, Spot> = {}, left = new Set(Object.keys(village.island.resources));
   village.land.route([v.x, v.y, v.z], (x, y, z) => {
@@ -66,7 +66,7 @@ export function survey(village: Village, v: Villager): Record<string, Spot> {
     for (const res of left) if (offers(village, res, x, y, z)) { found[res] = [x, y, z]; left.delete(res); }
     return !left.size;
   }, null, { max: village.island.reach });
-  seen.set(village, { key, found });
+  seen.set(v, { key, found });
   return found;
 }
 
@@ -94,6 +94,8 @@ export function gather(village: Village, v: Villager, res: string, does: Does, a
   if (at) village.walk(v, pointed, { x: at[0], z: at[2] }, island.reach);
   const reach = (max: number) => offers(village, res, v.x, v.y, v.z) || village.walk(v, (x, y, z) => offers(village, res, x, y, z), null, max);
   if (!reach(island.reach)) return `I looked for ${res}, but found none close by.`;
+  const near = res === "wood" ? plantsBeside(village, v.x, v.y, v.z, (x) => !!PLANTS[x.kind]!.tree)[0] : null, water = res === "fish" ? waterBeside(village, v.x, v.y, v.z) : null, cell = DIG[res] ? diggable(village, v.x, v.y, v.z, DIG[res]!)[0] : null, face = water ?? cell;
+  village.labor(v, { wood: "chop", fish: "fish", fruit: "pick" }[res] ?? "dig", (wantedPlant || near) ?? (face ? { x: face[0], z: face[2] } : null));
   const gives = (kind: string) => { const n = island.plants[PLANTS[kind]!.tree ? "tree" : kind]!.gives!; return v.child ? Math.ceil(n / 2) : n; };
   const keep = (n: number) => { n = Math.min(n, room()); v.inventory[res] = (v.inventory[res] ?? 0) + n; got += n; };
   let got = 0, how = "";

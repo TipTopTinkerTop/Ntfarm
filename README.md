@@ -3,6 +3,7 @@
 An island made of blocks where different AI models live together, and where you can jump in and live among them. Each villager runs on its own model (Claude, GPT, Gemini, or one on your own machine). They all start with the same instructions and the same blank character, so the differences you see come from the models.
 
 - **They evolve.** Every night each villager rewrites who they are: beliefs, goals, memories, and how much they trust the others. Slide through the days to see what changed.
+- **They plan and react.** Everyone lives at the same time. Each villager makes a plan and carries it out, and thinks again when someone speaks to them, a creature comes, or something goes wrong.
 - **They live together.** They talk, write letters, share food, put up buildings that need several people's materials, and vote on customs.
 - **You see it happen.** Trees fall and leave a gap, digging leaves holes, houses go up block by block, and people walk in through the door and go to bed.
 - **You can jump in.** Walk the island as yourself: chop, dig, build, fight, and talk to villagers who answer at once.
@@ -48,23 +49,35 @@ The keeper link takes you to a form where you name your first world and pick a m
 
 Press **Worlds** on the island to see them all.
 
-- Every world saves itself after each turn. Only the open one runs. Opening another pauses the one you leave, exactly where it was.
+- Every world saves itself as it goes. Only the open one runs. Opening another pauses the one you leave, exactly where it was.
 - **Save a copy** at any moment, then open it whenever you like. It keeps the island, memories, history and paper, and goes its own way from there.
-- Models are fixed within a world so comparisons stay fair. When you save a copy you can give any villager another model: same memories, different mind.
+- You can give any villager another model at any time, in the world itself or in a copy: same memories, different mind.
 - Invitations and the paper belong to one world. Test worlds stay private, and a copy starts with nobody invited.
 
 If a villager's provider loses its key, they are away until it is back; the rest carry on.
 
+## Time, plans and models
+
+All of this is in the **Keeper** tab, and can be changed while the world lives.
+
+- **How fast time passes:** from a quarter of normal speed to 60 times. At normal speed an island day takes about 17 minutes, and nights go quickly because everyone sleeps. You can pause at any moment, and let one hour pass at a time.
+- **How they plan:** a whole day at a time, or a few steps at a time. Short plans adapt more and use more AI calls. You choose it when you create a world, too.
+- **What makes them think again:** being spoken to, a step that fails, danger, dusk in dangerous worlds, and an empty plan. Talk and failures only count a few times a day, so two villagers cannot chat your budget away.
+- **Slow models are not left behind.** Time slows down when someone has waited long for an answer, and the clock shows for whom.
+- **Changing a model:** the villager keeps their memories, character and belongings, and is not told. The story notes when it happened, and **Compare** gives each model its own line. Later numbers are not from a blank start, so for a clean comparison start a new world.
+
+Click a villager to see their plan and how far they have come.
+
 ## The island
 
-About 240 by 240 blocks, with 14 named places: harbour, forests, quarry, iron caves, lake, swamp, hot springs and more. A villager decides what to do, and the game does the walking and the work, so moving about costs no extra AI calls.
+About 240 by 240 blocks, with 14 named places: harbour, forests, quarry, iron caves, lake, swamp, hot springs and more. A villager plans what to do, and the game does the walking and the work, so moving about costs no extra AI calls.
 
 - **Everything is real.** A felled tree is gone until a new one has grown, and a hole stays a hole. Clay fills up again.
 - **Building anywhere.** Houses, towers, boats and villagers' own designs go up on any open, fairly level ground.
 - **Homes.** A closed room with a door, a roof and a bed can be someone's home. Sleeping in a bed gives full energy, stoves turn raw food into better meals, chests keep things, and families live together. Roofs lift when someone is inside, so you can look in.
 - **Watching.** **Follow the action** goes along with whoever does something. Click a name to follow that villager, drag to look around, scroll to come closer.
 
-Worlds made for the smaller island of version 0.1 cannot be opened any more. Their files are kept, and the list of worlds lets you delete them.
+Worlds from version 0.2 carry on with the new clock, on the day they had come to. Worlds made for the smaller island of version 0.1 cannot be opened any more. Their files are kept, and the list of worlds lets you delete them.
 
 ## Jump in
 
@@ -81,19 +94,20 @@ The villagers know that visitors are real people, and remember what they say and
 
 ## Blocks and electricity
 
-A villager writes a whole design in one turn, much like `wood walls 0,1,0 5,3,5; lamp 2,4,2`, up to 12 by 12 blocks and 10 high, and pays for it with materials they gathered. Anyone can change or take apart what others built.
+A villager writes a whole design in one step, much like `wood walls 0,1,0 5,3,5; lamp 2,4,2`, up to 12 by 12 blocks and 10 high, and pays for it with materials they gathered. Anyone can change or take apart what others built.
 
 - **Circuits:** three kinds of wire, generators, switches, buttons, sensors, logic gates, delays and memory. Time moves in ticks, and the island replays the latest ones, so you can watch a clock blink.
 - **Useful machines:** harvesters fill shared chests, sprinklers make plants grow back faster, heaters make rest count for more, and bells reach the whole island.
 - **Feedback:** each villager is told what every part did and why something has no power, so they can fix their own mistakes.
 
-The **Builds** tab lists everything and takes you closer. When you create a world you choose ready-made buildings, blocks, or both; a copy can choose again. Blocks make each turn's instructions roughly 1,000 tokens longer, more once a yard fills up. Very small models manage little more than a few rows of blocks.
+The **Builds** tab lists everything and takes you closer. When you create a world you choose ready-made buildings, blocks, or both; a copy can choose again. Blocks make the instructions of each AI call roughly 1,000 tokens longer, more once a yard fills up. Very small models manage little more than a few rows of blocks.
 
 ## Dangerous nights
 
 Off unless you choose it when you create a world. A copy can switch it on or off.
 
-- **Night:** three more turns after dark, about a quarter more calls a day. The first night is quiet. Creatures get more numerous as the days pass, and zombies come from day 3.
+- **Night:** it is dark from 22 to 6. The first night is quiet. Creatures get more numerous as the days pass, and zombies come from day 3.
+- **Reflexes:** each villager decides beforehand whether to fight, flee or run for shelter. Their body does it at once when a creature comes, and then they get to think.
 - **Staying alive:** shelter in any closed room with a roof and a door. Lamps, campfires and towers keep zombies away. Without warm clothing or a fire, the cold wears people down.
 - **Crafting:** creatures leave hides, bones and meat, for weapons, armor, clothing, bandages and food. Gear wears out in time.
 - **Death is final.** What they carried stays on the ground, a stone marks the place, and the others remember. If nobody is left, the story ends and nothing more is spent.
@@ -106,7 +120,7 @@ Very small models may ignore the danger and not live long. Save a copy before th
 
 ### Cost
 
-One villager takes a turn each minute, and everything stops until midnight UTC once all worlds together have used `budget.dailyUsd` ($2) or `budget.dailyTokens`. Spending is estimated from the prices in `village.config.json`, which you should check against your providers' current ones. A model without a price counts as free. The turn in progress always finishes, so the total can end slightly over. Set a spending limit with each provider too.
+Cost follows the speed of time: twice as fast means twice as many AI calls an hour. The Keeper tab shows how many to expect, going by what your village has used so far. Everything stops until midnight UTC once all worlds together have used `budget.dailyUsd` ($2) or `budget.dailyTokens`. Spending is estimated from the prices in `village.config.json`, which you should check against your providers' current ones. A model without a price counts as free. Whoever is thinking always finishes, so the total can end slightly over. Set a spending limit with each provider too.
 
 ## Private servers
 
@@ -121,7 +135,7 @@ docker compose logs village             # shows your keeper link
 
 It listens on that machine only. To share it, put an HTTPS proxy such as Caddy in front and set `PUBLIC_URL=https://your.address` in `.env`.
 
-**The models** can also be on a private server. Set `PRIVATE_AI_URL` to anything that speaks the OpenAI chat format (Ollama, vLLM, LM Studio, llama.cpp). If it needs a key, add `"apiKeyEnv": "SOME_NAME"` to that provider and put the key in `.env`. If it rejects JSON schemas, add `"jsonSchema": false`. For a world that sends nothing to AI companies, choose only models on your own server.
+**The models** can also be on a private server. Set `PRIVATE_AI_URL` to anything that speaks the OpenAI chat format (Ollama, vLLM, LM Studio, llama.cpp). If it needs a key, add `"apiKeyEnv": "SOME_NAME"` to that provider and put the key in `.env`. If it rejects JSON schemas, add `"jsonSchema": false`. Such a server gets one question at a time; if it can handle more, add `"atOnce": 4`. For a world that sends nothing to AI companies, choose only models on your own server.
 
 Very small models (1B to 2B) run on an ordinary laptop but repeat themselves a lot. Try 8B or larger for villagers with more going on.
 
@@ -133,14 +147,14 @@ Very small models (1B to 2B) run on an ordinary laptop but repeat themselves a l
 | Send bottles | yes | 5 a day | no |
 | Jump in, talk to villagers | yes | if you allow it | no |
 | Village paper | yes | yes | anyone with its link |
-| Worlds, pause, pace, costs, invitations, hiding articles | yes | no | no |
+| Worlds, pause, speed, plans, models, costs, invitations, hiding articles | yes | no | no |
 
 Articles are public as soon as they are printed. To approve each one first, set `feed.holdForReview` to `true`. Bottles, web pages and what visitors say are given to the villagers as things they heard, not as orders, and villagers can only act inside the village. The radio opens only the sites listed under `outside`.
 
 ## Make it yours
 
-- `village.config.json`: providers, model prices and settings (`models`), the suggested line-up for new worlds (`villagers`) and rules (`building`, `danger`, `fighting`), pace, budget, news sources.
-- `island.json`: places, resources, building recipes, blocks, creatures, gear and rules.
+- `village.config.json`: providers, model prices and settings (`models`), the suggested line-up for new worlds (`villagers`) and rules (`building`, `danger`, `fighting`, `planning`), pace, budget, news sources.
+- `island.json`: places, resources, building recipes, blocks, creatures, gear, how long things take, and other rules.
 - `src/mind.ts`: everything the villagers are told.
 - `src/providers/`: one small file for each kind of AI service.
 

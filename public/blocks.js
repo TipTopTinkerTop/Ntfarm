@@ -18,7 +18,7 @@ const MATERIAL = {
 const shared = Object.fromEntries(Object.entries(MATERIAL).map(([k, make]) => [k, make()]));
 const UP = new THREE.Vector3(0, 1, 0);
 
-/** Draws everything that has been built. Lamps, wires and doors replay the last turn's ticks; roofs lift when someone is inside. */
+/** Draws everything that has been built. Lamps, wires and doors replay the latest ticks; roofs lift when someone is inside. */
 export function createBuilds({ scene, rules, daysToRipen, anchors, labelFor, onLook }) {
   const drawn = new Map();
   let step = -1, day = 1;
@@ -161,7 +161,7 @@ export function createBuilds({ scene, rules, daysToRipen, anchors, labelFor, onL
     newDay(n) { if (n === day) return; day = n; for (const y of drawn.values()) if (y.flames && Object.values(y.b.blocks).some((x) => rules.kinds[x.k]?.part === "crop")) redraw(y); },
     /** Everything that shines, for the lights at night. */
     glowing: () => [...drawn.values()].flatMap((y) => [...y.flames, ...(y.lit ?? [])].map((at) => { const p = spot(at); return [y.b.x + p[0] + 0.5, y.b.y + p[1] + 0.8, y.b.z + p[2] + 0.5]; })),
-    /** `people` are the spots where anyone stands. With reduced motion, only the last tick of each turn is shown. */
+    /** `people` are the spots where anyone stands. With reduced motion, only the last tick is shown. */
     animate(now, dt, still, people) {
       const next = still ? rules.ticksPerTurn - 1 : Math.floor(now / TICK), ticked = next !== step;
       step = next;

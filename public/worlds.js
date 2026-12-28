@@ -15,7 +15,7 @@ const reopen = () => location.reload();
  * Picks a model: those the providers offer, or any other by name.
  * `value` is changed in place: { provider, model, price? }.
  */
-function modelPicker(providers, value, label) {
+export function modelPicker(providers, value, label) {
   const box = h("div", { className: "pick tight" });
   const ready = providers.filter((p) => !p.reason);
   const LONG = 30; // longer lists are searched by typing instead of scrolled
@@ -50,7 +50,7 @@ function modelPicker(providers, value, label) {
   draw();
   return box;
 }
-const choice = ({ provider, model, price }) => ({ provider, model, ...(price?.input >= 0 && price?.output >= 0 ? { price } : {}) });
+export const choice = ({ provider, model, price }) => ({ provider, model, ...(price?.input >= 0 && price?.output >= 0 ? { price } : {}) });
 
 const BUILDING = [
   ["both", "Ready-made buildings and blocks", "Villagers can raise a hut or a tower in one step, and design their own things from blocks and electricity."],
@@ -61,6 +61,14 @@ const BUILDING = [
 const buildingPicker = (value) => h("fieldset", { className: "options" }, h("legend", {}, "What they can build"), BUILDING.map(([k, title, about]) =>
   h("label", {}, h("input", { type: "radio", name: "building", checked: value.building === k, onchange: () => { value.building = k; } }), h("span", {}, title, h("span", { className: "soft small" }, about)))));
 
+export const PLANNING = [
+  ["day", "A whole day at a time", "Each morning they plan the day, and change the plan when something happens. The fewest AI calls."],
+  ["short", "A few steps at a time", "They think again after three or four steps, so they adapt more. About twice as many AI calls."],
+];
+/** Chooses how far ahead villagers plan. `value.planning` is changed in place. */
+const planningPicker = (value) => h("fieldset", { className: "options" }, h("legend", {}, "How they plan"), PLANNING.map(([k, title, about]) =>
+  h("label", {}, h("input", { type: "radio", name: "planning", checked: value.planning === k, onchange: () => { value.planning = k; } }), h("span", {}, title, h("span", { className: "soft small" }, about)))));
+
 /** Chooses how dangerous the nights are. `value` is changed in place. */
 function nightPicker(value) {
   const fights = h("fieldset", {}, h("label", {}, h("input", { type: "checkbox", checked: value.fighting, onchange: (e) => { value.fighting = e.target.checked; } }), h("span", {}, "Villagers can attack each other", h("span", { className: "soft small" }, "Some models may refuse to take part."))));
@@ -68,7 +76,7 @@ function nightPicker(value) {
   show();
   return h("fieldset", { className: "options" }, h("legend", {}, "Nights"), [
     [false, "Peaceful", "Nobody can be hurt. The night is only for looking back on the day."],
-    [true, "Dangerous", "Wolves, boars and zombies roam after dark. Villagers can make weapons, armor and clothing, die for good, and raise children. About a quarter more turns each day, so it costs more."],
+    [true, "Dangerous", "Wolves, boars and zombies roam after dark. Villagers can make weapons, armor and clothing, die for good, and raise children. They have more to think about, so it costs more."],
   ].map(([k, title, about]) => h("label", {}, h("input", { type: "radio", name: "nights", checked: value.danger === k, onchange: () => { value.danger = k; show(); } }), h("span", {}, title, h("span", { className: "soft small" }, about)))), fights);
 }
 
@@ -101,7 +109,7 @@ export async function drawWorlds(root, goBack) {
     if (!worlds.length) return newView(true);
     page(
       h("div", { className: "row between" }, h("h1", {}, "Worlds"), h("div", { className: "row" }, goBack && h("button", { className: "plain", onclick: goBack }, "Back to the island"), h("button", { className: "main", onclick: () => show(newView) }, "New world"))),
-      h("p", { className: "soft" }, "Every world saves itself after each turn. Only the open one runs; opening another pauses it where it is."),
+      h("p", { className: "soft" }, "Every world saves itself as it goes. Only the open one runs; opening another pauses it where it is."),
       h("div", {}, worlds.map(worldView)));
   }
   function worldView(w) {
@@ -163,8 +171,8 @@ export async function drawWorlds(root, goBack) {
     page(h("h1", {}, first === true ? "Create your first world" : "New world"),
       h("form", { className: "stack", onsubmit: (e) => { e.preventDefault(); void attempt(create, error, async () => { await api("worlds", { name: name.value, villagers: cast.map((v) => ({ name: v.name, color: v.color, ...choice(v) })), ...rules }); reopen(); }); } },
         h("div", { className: "tight" }, h("label", { htmlFor: "world-name" }, "Name of the island"), name),
-        h("fieldset", { className: "lineup" }, h("legend", {}, "Villagers and their models"), h("p", { className: "soft" }, "Models stay fixed once the world exists, so you can compare them fairly. A saved copy can use others. Prices are per million tokens."), providerNotes(providers), rows),
-        buildingPicker(rules), nightPicker(rules),
+        h("fieldset", { className: "lineup" }, h("legend", {}, "Villagers and their models"), h("p", { className: "soft" }, "You can change someone's model later, too. Compare keeps the numbers for each model apart. Prices are per million tokens."), providerNotes(providers), rows),
+        planningPicker(rules), buildingPicker(rules), nightPicker(rules),
         h("div", { className: "row" }, create, check.button, first !== true && h("button", { type: "button", className: "link", onclick: () => show(listView) }, "Cancel")), error, check.out,
         h("p", { className: "soft small" }, "The new world opens paused, so the villagers do nothing until you press Start. Checking a paid model uses a few tokens.")));
     name.focus();
@@ -174,7 +182,7 @@ export async function drawWorlds(root, goBack) {
     page(h("h1", {}, `Copy ${w.name}`), h("p", { className: "soft" }, "Looking for models…"));
     const { providers } = await api("models");
     const usable = providers.some((p) => !p.reason && (p.models.length || p.more.length));
-    const swaps = new Map(), rules = { building: w.building, danger: w.danger, fighting: w.fighting };
+    const swaps = new Map(), rules = { building: w.building, danger: w.danger, fighting: w.fighting, planning: w.planning };
     const name = h("input", { id: "copy-name", maxLength: 40, required: true, value: `${w.name}, day ${w.day}`.slice(0, 40) });
     const error = h("p", { className: "error", role: "alert" });
     const save = h("button", { className: "main" }, "Save copy");
@@ -198,7 +206,7 @@ export async function drawWorlds(root, goBack) {
       h("form", { className: "stack", onsubmit: (e) => { e.preventDefault(); void attempt(save, error, async () => { await api("worlds/copy", { id: w.id, name: name.value, models: [...swaps].map(([villager, v]) => ({ villager, ...choice(v) })), ...rules }); await show(listView); }); } },
         h("div", { className: "tight" }, h("label", { htmlFor: "copy-name" }, "Name of the copy"), name),
         h("fieldset", { className: "lineup" }, h("legend", {}, "Models"), h("p", { className: "soft" }, "Keep them as they are, or let someone carry on with a different mind and the same memories."), w.villagers.map(member)),
-        buildingPicker(rules), nightPicker(rules),
+        planningPicker(rules), buildingPicker(rules), nightPicker(rules),
         h("div", { className: "row" }, save, check.button, h("button", { type: "button", className: "link", onclick: () => show(listView) }, "Cancel")), error, check.out));
     name.select();
   }

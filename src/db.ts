@@ -10,7 +10,7 @@ export interface VillageEvent {
 export interface Bottle { id: number; ts: number; sender: string; text: string; reply: string | null; repliedBy: string | null; repliedAt: number | null }
 export interface Post { id: number; ts: number; day: number; author: string; title: string; body: string; status: "public" | "held" | "hidden" }
 export interface Invite { key: string; name: string; ts: number; /** May jump in, not only watch. */ play: number }
-export interface Snapshot { day: number; mind: Mind }
+export interface Snapshot { day: number; mind: Mind; /** Which model wrote it. Not known for older ones. */ model: string | null }
 
 type Row = Record<string, any>;
 
@@ -50,13 +50,14 @@ export class Store {
       PRAGMA journal_mode = WAL;
       CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, ts INTEGER, day INTEGER, hour REAL, kind TEXT, actor TEXT, place TEXT, text TEXT, data TEXT);
-      CREATE TABLE IF NOT EXISTS snapshots (villager TEXT, day INTEGER, mind TEXT, PRIMARY KEY (villager, day));
+      CREATE TABLE IF NOT EXISTS snapshots (villager TEXT, day INTEGER, mind TEXT, model TEXT, PRIMARY KEY (villager, day));
       CREATE TABLE IF NOT EXISTS bottles (id INTEGER PRIMARY KEY, ts INTEGER, visitor TEXT, sender TEXT, text TEXT, reply TEXT, replied_by TEXT, replied_at INTEGER);
       CREATE TABLE IF NOT EXISTS posts (id INTEGER PRIMARY KEY, ts INTEGER, day INTEGER, author TEXT, title TEXT, body TEXT, status TEXT);
       CREATE TABLE IF NOT EXISTS invites (key TEXT PRIMARY KEY, name TEXT, ts INTEGER, play INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS usage (date TEXT, villager TEXT, model TEXT, calls INTEGER, input INTEGER, output INTEGER, usd REAL, PRIMARY KEY (date, villager, model));
     `);
     if (!this.db.prepare("PRAGMA table_info(invites)").all().some((c) => c.name === "play")) this.db.exec("ALTER TABLE invites ADD COLUMN play INTEGER NOT NULL DEFAULT 0");
+    if (!this.db.prepare("PRAGMA table_info(snapshots)").all().some((c) => c.name === "model")) this.db.exec("ALTER TABLE snapshots ADD COLUMN model TEXT");
   }
   close() { this.db.close(); }
   /** Writes a complete, compact copy of this world to a new file. */
@@ -84,12 +85,12 @@ export class Store {
     return rows.map((r) => ({ ...r, data: r.data ? JSON.parse(r.data) : null }) as VillageEvent);
   }
 
-  saveSnapshot(villager: string, day: number, mind: Mind) {
-    this.db.prepare("INSERT OR REPLACE INTO snapshots VALUES (?,?,?)").run(villager, day, JSON.stringify(mind));
+  saveSnapshot(villager: string, day: number, mind: Mind, model: string) {
+    this.db.prepare("INSERT OR REPLACE INTO snapshots (villager, day, mind, model) VALUES (?,?,?,?)").run(villager, day, JSON.stringify(mind), model);
   }
   snapshots(villager: string): Snapshot[] {
-    return (this.db.prepare("SELECT day, mind FROM snapshots WHERE villager = ? ORDER BY day").all(villager) as Row[])
-      .map((r) => ({ day: r.day, mind: JSON.parse(r.mind) }));
+    return (this.db.prepare("SELECT day, mind, model FROM snapshots WHERE villager = ? ORDER BY day").all(villager) as Row[])
+      .map((r) => ({ day: r.day, mind: JSON.parse(r.mind), model: r.model }));
   }
 
   addBottle(visitor: string, sender: string, text: string): Bottle {
@@ -139,8 +140,8 @@ export class Store {
   usageToday(): Spent {
     return this.db.prepare("SELECT COALESCE(SUM(usd),0) usd, COALESCE(SUM(input+output),0) tokens, COALESCE(SUM(calls),0) calls FROM usage WHERE date = ?").get(today()) as any;
   }
-  usageTotals(): { villager: string; calls: number; input: number; output: number; usd: number }[] {
-    return this.db.prepare("SELECT villager, SUM(calls) calls, SUM(input) input, SUM(output) output, SUM(usd) usd FROM usage GROUP BY villager").all() as any;
+  usageTotals(): { villager: string; model: string; calls: number; input: number; output: number; usd: number }[] {
+    return this.db.prepare("SELECT villager, model, SUM(calls) calls, SUM(input) input, SUM(output) output, SUM(usd) usd FROM usage GROUP BY villager, model ORDER BY villager, MIN(date), MIN(rowid)").all() as any;
   }
 }
 

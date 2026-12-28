@@ -3,9 +3,10 @@
   "building": "both",
   "danger": false,
   "fighting": false,
+  "planning": "day",
   "pace": {
-    "turnSeconds": 60,
-    "roundsPerDay": 10,
+    "speed": 1,
+    "asleep": 6,
     "runOnlyWhenWatched": false
   },
   "budget": {
@@ -36,8 +37,8 @@
     { "provider": "openai", "model": "gpt-6-luna", "effort": "low", "price": { "input": 0.1, "output": 0.5 } },
     { "provider": "gemini", "model": "gemini-3.8-flash", "price": { "input": 1.5, "output": 7.5 } },
     { "provider": "gemini", "model": "gemini-3.5-flash-lite", "price": { "input": 0.3, "output": 2.5 } },
-    { "provider": "private", "model": "qwen2.5:1.5b", "maxOutputTokens": 1500 },
-    { "provider": "private", "model": "llama3.2:1b", "maxOutputTokens": 1500 }
+    { "provider": "private", "model": "qwen2.5:1.5b", "maxOutputTokens": 2500 },
+    { "provider": "private", "model": "llama3.2:1b", "maxOutputTokens": 2500 }
   ],
   "villagers": [
     { "name": "Wren", "color": "#e4572e", "provider": "anthropic", "model": "claude-opus-5-6" },

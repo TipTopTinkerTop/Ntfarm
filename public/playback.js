@@ -12,10 +12,10 @@ function keyOf(a) {
 }
 
 /**
- * `seconds(act)` says how long a step takes, `knows(who)` whether the actor is on stage, `start`, `during(act, t)` and
- * `end` show it. A step without an actor on stage goes straight to `end`.
+ * `minutes(act)` says how long a step takes on the island, `knows(who)` whether the actor is on stage, `start`,
+ * `during(act, t)` and `end` show it. A step without an actor on stage goes straight to `end`.
  */
-export function createPlayback({ seconds, knows, start, during, end }) {
+export function createPlayback({ minutes, knows, start, during, end }) {
   const queues = new Map();
   let order = 0;
   const all = () => [...queues.values()].flat();
@@ -33,6 +33,7 @@ export function createPlayback({ seconds, knows, start, during, end }) {
   }
   return {
     add(acts) {
+      const known = order;
       let last = null;
       for (const act of acts) {
         const passive = act[1] === null || ["fall", "leave"].includes(act[0]);
@@ -40,21 +41,25 @@ export function createPlayback({ seconds, knows, start, during, end }) {
         const who = passive ? last ?? act[1] ?? "" : act[1];
         if (!passive) last = act[1];
         if (!queues.has(who)) queues.set(who, []);
-        queues.get(who).push({ act, order: ++order, key: keyOf(act), t: 0, long: seconds(act) });
+        // The village has moved on, so work that is still being shown is over.
+        for (const s of queues.get(who)) if (s.act[0] === "work" && s.order <= known) s.over = true;
+        queues.get(who).push({ act, order: ++order, key: keyOf(act), t: 0, long: minutes(act) });
       }
     },
     busy: (who) => all().some((s) => s.act[1] === who),
-    /** `time(who)` is how many seconds someone has before their next turn; those who fall behind move faster. */
-    tick(dt, time) {
+    /** `rate(who)` is how many minutes pass each second. Whoever falls behind moves faster, so that everyone is where they should be. */
+    tick(dt, rate) {
       for (const [who, q] of queues) {
-        const left = q.reduce((n, s) => n + s.long - s.t * s.long, 0);
-        let speed = Math.max(1, left / Math.max(1, time(who))), budget = dt * speed;
-        if (speed > 14) budget = Infinity;
+        const left = q.reduce((n, s) => n + (s.over ? 0 : (1 - s.t) * s.long), 0), pace = rate(who), last = q.at(-1);
+        // While time stands still, everyone stops in the middle of what they do, but first comes up to where they are.
+        const speed = pace ? Math.max(pace, left / Math.max(1, last.long / pace)) : q.length > 1 ? Math.max(1, left - last.long) / 2 : 0;
+        let budget = speed > Math.max(60, pace * 14) ? Infinity : dt * speed;
         while (q.length) {
           const step = q[0];
           if (waits(step)) break;
           const shown = knows(step.act[1]) || step.act[1] === null;
-          if (!shown || budget === Infinity || !step.long) { finish(q, step, false); continue; }
+          if (!shown || budget === Infinity || !step.long || step.over) { finish(q, step, false); continue; }
+          if (!budget) break;
           if (!step.t) start(step.act);
           const need = (1 - step.t) * step.long, used = Math.min(need, budget);
           step.t = Math.min(1, step.t + used / step.long + 1e-9);

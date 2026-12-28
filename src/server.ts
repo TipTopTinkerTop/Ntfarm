@@ -6,7 +6,7 @@ import { gzipSync } from "node:zlib";
 import { generate } from "../public/land.js";
 import { explain } from "./blocks.ts";
 import { residents, roofOf, roomAt } from "./builds.ts";
-import { loadConfig, villagerId, type Config, type Island } from "./config.ts";
+import { loadConfig, SPEED, villagerId, type Config, type Island } from "./config.ts";
 import { feedPage, feedXml } from "./feed.ts";
 import * as guests from "./guests.ts";
 import { Outside } from "./outside.ts";
@@ -18,7 +18,7 @@ const ROOT = resolve(import.meta.dirname, "..");
 const MIME: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".woff2": "font/woff2" };
 const lib = (p: string) => join(ROOT, "node_modules", p);
 const FILES: Record<string, string> = {
-  ...Object.fromEntries(["app.js", "ui.js", "worlds.js", "land.js", "blocks.js", "ground.js", "people.js", "playback.js", "play.js", "scene.js", "style.css", "icon.svg"].map((f) => [`/${f}`, join(ROOT, "public", f)])),
+  ...Object.fromEntries(["app.js", "ui.js", "worlds.js", "land.js", "blocks.js", "ground.js", "people.js", "playback.js", "pace.js", "play.js", "scene.js", "style.css", "icon.svg"].map((f) => [`/${f}`, join(ROOT, "public", f)])),
   "/lib/three.module.js": lib("three/build/three.module.js"),
   "/lib/three.core.js": lib("three/build/three.core.js"),
   "/lib/OrbitControls.js": lib("three/examples/jsm/controls/OrbitControls.js"),
@@ -57,19 +57,19 @@ export function createVillageServer(opts: { worlds: Worlds; config: Config; isla
     return key ? roleFor(decodeURIComponent(key)) : null;
   };
 
-  const rules = (b: Record<string, unknown>) => ({ building: b.building, danger: b.danger, fighting: b.fighting });
+  const rules = (b: Record<string, unknown>) => ({ building: b.building, danger: b.danger, fighting: b.fighting, planning: b.planning });
   const snapshot = ({ id, meta, store, sim }: World, who: Role) => {
-    const { state, hour } = sim.village;
+    const { state, hour, isNight } = sim.village;
     return {
-      type: "state", worldName: who.kind === "keeper" ? meta.name : meta.island, paper: `/paper/${id}`, demo, role: who.kind, status: sim.status, pace: sim.pace, thinking: sim.thinking, me: guests.guestId(who.id), mayPlay: who.play,
-      day: state.day, round: state.round, roundsPerDay: sim.village.rounds, hour, danger: sim.village.config.danger, creatures: state.creatures, graves: state.graves, piles: state.piles,
+      type: "state", worldName: who.kind === "keeper" ? meta.name : meta.island, paper: `/paper/${id}`, demo, role: who.kind, status: sim.status, speed: sim.speed, asleep: sim.config.pace.asleep, planning: sim.config.planning, clock: sim.clock, thinking: sim.thinking, me: guests.guestId(who.id), mayPlay: who.play,
+      day: state.day, hour, night: isNight, danger: sim.village.config.danger, creatures: state.creatures, graves: state.graves, piles: state.piles,
       villagers: state.villagers.map(({ recent: _r, links: _l, ...v }, i) => ({ ...v, inside: roomAt(sim.village, state.villagers[i]!)?.build.id ?? null })),
       guests: state.guests.map(({ recent: _r, links: _l, mind: _m, blocks: _b, ...v }, i) => ({ ...v, inside: v.out || v.down ? null : roomAt(sim.village, state.guests[i]!)?.build.id ?? null })),
       away: state.away.map((v) => ({ id: v.id, name: v.name, color: v.color })),
       waiting: sim.waiting.map((w) => (who.kind === "keeper" ? w : { ...w, reason: "" })),
       customs: state.customs, bottlesAfloat: store.countAfloat(),
       land: state.land.version, builds: state.builds.filter((b) => Object.keys(b.signals).length).map((b) => ({ id: b.id, signals: b.signals })),
-      ...(who.kind === "keeper" ? { usage: worlds.ledger.today(), budget: config.budget, problems: Object.fromEntries(sim.problems) } : {}),
+      ...(who.kind === "keeper" ? { usage: worlds.ledger.today(), callsPerDay: sim.callsPerDay, budget: config.budget, problems: Object.fromEntries(sim.problems) } : {}),
     };
   };
   const send = (res: ServerResponse, message: unknown) => { if (!res.writableEnded) res.write(`data: ${JSON.stringify(message)}\n\n`); };
@@ -158,7 +158,7 @@ export function createVillageServer(opts: { worlds: Worlds; config: Config; isla
     if (path === "/api/session" || path === "/api/models" || path.startsWith("/api/worlds")) {
       if (route === "GET /api/session") return json(res, 200, { role: who.kind, name: who.name, demo, world: who.kind === "visitor" ? who.world : worlds.open?.id ?? null });
       if (who.kind !== "keeper") throw new HttpError(403, "Only the keeper can do that.");
-      if (route === "GET /api/models") return json(res, 200, { providers: await worlds.models(), lineup: config.villagers.map(({ name, color, provider, model }) => ({ name, color, provider, model })), rules: { building: config.building, danger: config.danger, fighting: config.fighting } });
+      if (route === "GET /api/models") return json(res, 200, { providers: await worlds.models(), lineup: config.villagers.map(({ name, color, provider, model }) => ({ name, color, provider, model })), rules: { building: config.building, danger: config.danger, fighting: config.fighting, planning: config.planning } });
       if (route === "GET /api/worlds") return json(res, 200, [...worlds.list().map((w) => worlds.summary(w)), ...worlds.oldWorlds()].sort((a, b) => b.played - a.played));
       if (method !== "POST") throw new HttpError(404, "Nothing here.");
       const b = await body(req);
@@ -266,12 +266,18 @@ export function createVillageServer(opts: { worlds: Worlds; config: Config; isla
     if (route === "POST /api/control") {
       const b = await body(req);
       if (typeof b.paused === "boolean") sim.setPaused(b.paused);
-      if (b.pace !== undefined) {
-        const pace = Number(b.pace);
-        if (!(pace >= 1 && pace <= 86_400)) throw new HttpError(400, "The pace must be between 1 second and a day.");
-        sim.setPace(pace);
+      if (b.speed !== undefined) {
+        const speed = Number(b.speed);
+        if (!(speed >= SPEED.least && speed <= SPEED.most)) throw new HttpError(400, `The speed must be from ${SPEED.least} to ${SPEED.most} minutes a second.`);
+        sim.setSpeed(speed);
       }
-      if (b.step === true && sim.status === "paused") void sim.step();
+      if (b.planning !== undefined) worlds.setPlanning(world.id, b.planning);
+      if (b.hour === true && sim.status === "paused") void sim.pass(60);
+      return json(res, 200, { ok: true });
+    }
+    if (route === "POST /api/villagers/model") {
+      const b = await body(req);
+      worlds.setModel(world.id, String(b.villager ?? ""), choice(b));
       return json(res, 200, { ok: true });
     }
     if (route === "GET /api/usage") return json(res, 200, store.usageTotals());
